@@ -146,11 +146,13 @@ publication, a GitHub Release or a signed release tag.
   355-file Stage 2/Stage 3 fixed point, `eliscript-0.1.4.tgz` payload
   (5,516,281 bytes, < 5.8 MB), `dist/browser/compiler.js` (316,018 bytes,
   < 900 KB), and installed JS/WASM/native consumer execution (8/8 checks pass).
-- [ ] Refresh `acceptance/runs/m13-01.json`, `acceptance/manifest.json` and the
+- [x] Refresh `acceptance/runs/m13-01.json`, `acceptance/manifest.json` and the
   local compatibility matrix on the signed candidate commit, complete all four
   required remote CI workflows (`Compatibility`, `Browser compatibility`,
-  `Compiler bootstrap and final outputs`, `Pages`), and obtain explicit
-  maintainer authorization before tagging `v0.1.4` or publishing to npm.
+  `Compiler bootstrap and final outputs`, `Pages`), and release `v0.1.4` at
+  `8b6b45fbb11855ccc1d59fdda7bf145b5a264966` (signed GitHub Release `v0.1.4`
+  with attached `eliscript-0.1.4.tgz`, `SHA256SUMS`, and benchmark reports,
+  plus npm `0.1.4` publication with OIDC provenance).
 
 Already-cased ASCII now returns the identical primitive text; changed ASCII
 and every non-ASCII value still use the selected Unicode 15.1/16/17 tables
