@@ -198,14 +198,14 @@
            (mem-gib (Math/max 1 (Math/floor (/ (totalmem) 1073741824))))
            (low-spec (or (<= cpu-count 3) (<= mem-gib 8)))
            (default-workers (cond
-                              (low-spec 1)
+                              (low-spec 2)
                               ((<= cpu-count 4) 2)
                               (t (Math/min 8 (Math/max 4 (Math/floor (* cpu-count 0.5)))))))
            (default-heavy (if (or low-spec (<= cpu-count 4))
                             1
                             (Math/min 4 (Math/max 2 (Math/floor (/ mem-gib 14))))))
            (default-node (cond
-                           (low-spec 1)
+                           (low-spec 2)
                            ((<= cpu-count 4) 2)
                            (t (Math/min 8 (Math/max 3 (Math/floor (/ cpu-count 2)))))))
            (default-agg (Math/min 21474836480 (Math/max 8589934592 (Math/floor (* (totalmem) 0.65)))))
@@ -705,6 +705,23 @@
     (when (/= run-ledger-path ledger-path)
       (await (writeFile run-ledger-path payload))))
 
+  (defun runner-shard-spec (environment)
+    (let ((runner (worker-optional environment "BUN_TEST_RUNNER")))
+      (when (and (= (value-type runner) "string") (> (js-length (js-call runner :trim)) 0))
+        (let* ((tokens (js-call (js-call runner :trim) :split (new globalThis.RegExp "\\s+")))
+               (shard-idx nil)
+               (shard-cnt nil)
+               (pos 0))
+          (while (< pos (js-length tokens))
+            (let ((tok (aref tokens pos)))
+              (when (and (= tok "--shard-index") (< (1+ pos) (js-length tokens)))
+                (setq shard-idx (parse-positive-int (aref tokens (1+ pos)))))
+              (when (and (= tok "--shard-count") (< (1+ pos) (js-length tokens)))
+                (setq shard-cnt (parse-positive-int (aref tokens (1+ pos))))))
+            (setq pos (1+ pos)))
+          (when (and (not (nil? shard-idx)) (not (nil? shard-cnt)) (<= shard-idx shard-cnt))
+            (js-object :index shard-idx :count shard-cnt))))))
+
   (defasync runSuiteCommand (arguments &rest configuration)
     (let* ((parsed (parseSuiteArgs arguments))
            (options (if (> (js-length configuration) 0) (aref configuration 0) (js-object)))
@@ -865,17 +882,24 @@
                        (step-started-at (Date/now))
                        (step-row nil))
                   (if is-multi-node-test
-                    (let* ((node-flags (js-call rest-args :filter (lambda (a) (not (and (= (value-type a) "string") (js-call a :endsWith ".test.mjs"))))))
+                    (let* ((node-shard (runner-shard-spec environment))
+                           (selected-node-args (if node-shard
+                                                 (partitionTestFiles test-mjs-args (get node-shard :index) (get node-shard :count))
+                                                 test-mjs-args))
+                           (node-flags (js-call rest-args :filter (lambda (a) (not (and (= (value-type a) "string") (js-call a :endsWith ".test.mjs"))))))
                            (config (resolveParallelConfig environment options))
                            (node-workers (Math/max 1 (get config :nodeWorkers)))
                            (file-results (js-array))
                            (signal-exit 0)
                            (interrupt-suite (lambda () (when (= signal-exit 0) (setq signal-exit 130))))
                            (terminate-suite (lambda () (when (= signal-exit 0) (setq signal-exit 143)))))
+                      (when node-shard
+                        (console/log (str "Node test file shard " (get node-shard :index) "/" (get node-shard :count)
+                          ": " (js-length selected-node-args) "/" (js-length test-mjs-args) " selected")))
                       (if (= node-workers 1)
                         (let ((f-idx 0))
-                          (while (and (= signal-exit 0) (< f-idx (js-length test-mjs-args)))
-                            (let* ((file (aref test-mjs-args f-idx))
+                          (while (and (= signal-exit 0) (< f-idx (js-length selected-node-args)))
+                            (let* ((file (aref selected-node-args f-idx))
                                    (child-res (await (spawn-suite-child cmd (js-call node-flags :concat (js-array file)) source-root environment))))
                               (when (or (= (get child-res :signal) "SIGINT") (= (get child-res :signal) "SIGTERM"))
                                 (setq signal-exit (if (= (get child-res :signal) "SIGINT") 130 143)))
@@ -886,9 +910,9 @@
                                 :elapsedMs (get child-res :elapsedMs)
                                 :failure (get child-res :failure))))
                             (setq f-idx (1+ f-idx))))
-                        (let* ((order (lptFileIndices test-mjs-args))
+                        (let* ((order (lptFileIndices selected-node-args))
                                (items (js-call order :map (lambda (orig-idx)
-                                 (let ((file (aref test-mjs-args orig-idx)))
+                                 (let ((file (aref selected-node-args orig-idx)))
                                    (js-object :index orig-idx :file file :heavy (isHeavyParallelTestFile file)))))))
                           (js-call globalThis.process :on "SIGINT" interrupt-suite)
                           (js-call globalThis.process :on "SIGTERM" terminate-suite)
@@ -911,13 +935,13 @@
                               (js-call globalThis.process :off "SIGTERM" terminate-suite)))
                           (setq file-results (js-call file-results :filter globalThis.Boolean))))
                       (let* ((completed-set (new globalThis.Set (js-call file-results :map (lambda (r) (get r :file)))))
-                             (unstarted (js-call test-mjs-args :filter (lambda (f) (not (js-call completed-set :has f)))))
+                             (unstarted (js-call selected-node-args :filter (lambda (f) (not (js-call completed-set :has f)))))
                              (failed-files (js-call (js-call file-results :filter (lambda (r) (/= (get r :exitCode) 0)))
                                              :map (lambda (r) (get r :file))))
                              (any-failed (or (> (js-length unstarted) 0) (> (js-length failed-files) 0)))
                              (digest-outcome (await (collectPassedFileDigests source-root file-results)))
                              (archive-record (js-object
-                               :inventory test-mjs-args
+                               :inventory selected-node-args
                                :results file-results
                                :failedFiles failed-files
                                :unstarted unstarted

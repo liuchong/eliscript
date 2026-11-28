@@ -460,4 +460,50 @@
                   (setq previous owned)))
               (setq index (1+ index))))
           (finally (js-call workspace :close))))))
+  (test "runSuiteCommand shards multi-file node --test steps when BUN_TEST_RUNNER carries shard flags"
+    (async ()
+      (let ((directory (await (mkdtemp (resolve (tmpdir) "eliscript-node-shard-suite-"))))
+            (node-bin (or (get (get globalThis.process :env) :NODE) "node")))
+        (try
+          (await (mkdir (resolve directory "node_modules") (js-object :recursive t)))
+          (await (symlink root (resolve directory "node_modules/eliscript") "dir"))
+          (let ((scripts (js-array)) (idx 0))
+            (while (< idx 4)
+              (let ((script (resolve directory (str "node-shard-" idx ".test.mjs"))))
+                (await (writeFile script (compile-string
+                  (str "(import \"node:test\" test) (test \"shard case " idx "\" (lambda () nil))")
+                  (str "node-shard-" idx ".eli"))))
+                (js-call scripts :push script))
+              (setq idx (1+ idx)))
+            (let* ((base-env (Object/assign (js-object) (get globalThis.process :env)
+                               (js-object :ELISCRIPT_TEST_SUITE_LEDGER (resolve directory "suite-node.json"))))
+                   (env-s1 (Object/assign (js-object) base-env
+                             (js-object :ELISCRIPT_SUITE_RUN_ID "s1"
+                               :BUN_TEST_RUNNER "tools/testing/file-workers.mjs --shard-index 1 --shard-count 2")))
+                   (env-s2 (Object/assign (js-object) base-env
+                             (js-object :ELISCRIPT_SUITE_RUN_ID "s2"
+                               :BUN_TEST_RUNNER "tools/testing/file-workers.mjs --shard-index 2 --shard-count 2")))
+                   (env-full (Object/assign (js-object) base-env
+                               (js-object :ELISCRIPT_SUITE_RUN_ID "full"
+                                 :BUN_TEST_RUNNER "tools/testing/file-workers.mjs")))
+                   (r1 (await (runSuiteCommand (js-call (js-array "--suite-step" "node-unit" "batch" "" "--" node-bin "--test") :concat scripts)
+                                (js-object :sourceRoot directory :environment env-s1))))
+                   (r2 (await (runSuiteCommand (js-call (js-array "--suite-step" "node-unit" "batch" "" "--" node-bin "--test") :concat scripts)
+                                (js-object :sourceRoot directory :environment env-s2))))
+                   (rfull (await (runSuiteCommand (js-call (js-array "--suite-step" "node-unit" "batch" "" "--" node-bin "--test") :concat scripts)
+                                   (js-object :sourceRoot directory :environment env-full))))
+                   (a1 (JSON/parse (await (readFile (get r1 :scopeArchive) "utf8"))))
+                   (a2 (JSON/parse (await (readFile (get r2 :scopeArchive) "utf8"))))
+                   (afull (JSON/parse (await (readFile (get rfull :scopeArchive) "utf8"))))
+                   (combined (js-call (get a1 :inventory) :concat (get a2 :inventory)))
+                   (unique (new globalThis.Set combined)))
+              (js-call assert :strictEqual (get r1 :status) "passed")
+              (js-call assert :strictEqual (get r2 :status) "passed")
+              (js-call assert :strictEqual (get rfull :status) "passed")
+              (js-call assert :ok (and (> (js-length (get a1 :inventory)) 0) (< (js-length (get a1 :inventory)) 4)))
+              (js-call assert :ok (and (> (js-length (get a2 :inventory)) 0) (< (js-length (get a2 :inventory)) 4)))
+              (js-call assert :strictEqual (get unique :size) 4)
+              (js-call assert :strictEqual (js-length combined) 4)
+              (js-call assert :strictEqual (js-length (get afull :inventory)) 4)))
+          (finally (await (rm directory (js-object :recursive t :force t))))))))
 )
