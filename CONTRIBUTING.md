@@ -39,14 +39,24 @@ make byte-compile
 make test-core
 ```
 
-Use `make test-applications` separately when changing an application adapter.
-Do not use an application result as evidence for a core criterion.
+`make byte-compile` strictly compiles core non-Org Emacs Lisp files using
+`elisp` (`0.0.2+`) when on `PATH` or GNU Emacs otherwise; use
+`make byte-compile-org` (or `make byte-compile-all`) and `make test-editor`
+when changing Org or `editor/eliscript-mode.el`. Use `make test-applications`
+separately when changing an application adapter. Do not use an application
+result as evidence for a core criterion.
 
 ### CI Coverage And Case Inventory
 
-`Compatibility` preserves four complete-suite and strict-byte-compilation jobs:
-Linux/macOS crossed with Emacs 29.4/30.2. The toolchain and commands remain
-owned by `contracts/compatibility-matrix.json`.
+`Compatibility` runs the headless core shard matrix across `linux`,
+`linux-arm64`, and `macos` using pinned prebuilt FEmacs `elisp v0.0.2` (9 shard
+jobs running `make test-core`, `make test-pre-bootstrap-originals`, and
+`make byte-compile`), plus the `editor-org` job on `linux` and `macos` building
+pinned GNU Emacs `32.0.50` for `make test-editor`, `make test-applications`, and
+`make byte-compile-org`. `Compiler bootstrap and final outputs`, `Browser
+compatibility`, `Release`, and `Pages` likewise use pinned prebuilt FEmacs
+`elisp v0.0.2`. The toolchain and commands remain owned by
+`contracts/compatibility-matrix.json`.
 
 `Browser compatibility` adds six required browser checks: Chromium, Firefox,
 and WebKit on each operating system. Its separate contract,

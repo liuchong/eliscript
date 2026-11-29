@@ -376,7 +376,7 @@
             ;; Run the real Emacs bridges only after the final product exists.
             ;; The helper forces process notifications before JSON parsing and
             ;; verifies that each bridge reclaims its processes and buffers.
-            (let* ((child (spawnSync "emacs"
+            (let* ((child (spawnSync (or (get (get globalThis.process :env) :EMACS) "emacs")
                             (js-array "--batch" "-Q" "--script"
                               (resolve root "tests/helpers/prepared-worker-gates.el"))
                             (js-object :cwd root :encoding "utf8" :timeout 70000

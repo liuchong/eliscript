@@ -191,6 +191,14 @@
                 (throw error)))))
         acquired)))
 
+  (defun default-emacs ()
+    (let ((configured (get (get globalThis.process :env) :EMACS nil)))
+      (if (and (not (nullish? configured)) (> (js-length configured) 0))
+        configured
+        (if (eq (get (spawnSync "elisp" (js-array "--version") (js-object :stdio "ignore")) :status) 0)
+          "elisp"
+          "emacs"))))
+
   (defasync buildBackends (&rest supplied)
     (let* ((options (options-from supplied))
            (output-value (get options :outputRoot))
@@ -212,7 +220,7 @@
                (cache-enabled (and (not (host-truth seed))
                                    (not (host-truth frontend))
                                    (not (= (resolve outputRoot) (resolve root "dist")))
-                                   (or (nullish? emacs-env) (= emacs-env "") (= emacs-env "emacs"))
+                                   (or (nullish? emacs-env) (= emacs-env "") (= emacs-env "emacs") (= emacs-env "elisp"))
                                    (or (existsSync (resolve root "dist/stage3-release.json"))
                                        (existsSync (resolve root "bootstrap/host/project.mjs")))
                                    (not (= (get (get globalThis.process :env) :ELISCRIPT_DISABLE_BACKEND_CACHE nil) "1"))))
@@ -233,7 +241,7 @@
                     (setq compiler (await (funcall host-import (get (pathToFileURL (resolve compilerDirectory "compiler.mjs")) :href)))))
                   (progn
                     (if (not (host-truth frontend))
-                      (let ((result (spawnSync (get (get globalThis.process :env) :EMACS "emacs")
+                      (let ((result (spawnSync (default-emacs)
                                       (js-call (js-array "--batch" "-Q" "--script" (resolve root "tools/bootstrap-seed.el") "--" root compilerDirectory) :concat modules)
                                       (js-object :cwd root :encoding "utf8" :timeout 120000 :env (Object/assign (js-object) (get globalThis.process :env))))))
                         (unless (eq (get result :status) 0)

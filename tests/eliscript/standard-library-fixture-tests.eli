@@ -51,7 +51,7 @@
                  (compiler (get backend :compiler))
                  (entry (str source "\n(console/log (dense-contract))")))
             (await (writeFile input entry))
-            (let ((seed (spawnSync "emacs" (js-array "--batch" "-Q" "-L" (resolve root "compiler")
+            (let ((seed (spawnSync (or (get (get globalThis.process :env) :EMACS) "emacs") (js-array "--batch" "-Q" "-L" (resolve root "compiler")
                     "-l" "eliscript" "--eval" (str "(eliscript-compile-file " (JSON/stringify input) " " (JSON/stringify output) ")"))
                     (js-object :encoding "utf8" :timeout 20000))))
               (js-call assert :strictEqual (get seed :status) 0 (get seed :stderr)))

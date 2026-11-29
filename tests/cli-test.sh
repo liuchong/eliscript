@@ -6,6 +6,13 @@ if [ -z "${LANG:-}" ] || [ "${LANG:-}" = "en_CN.UTF-8" ]; then
 fi
 
 PROJECT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+if [ -z "${EMACS:-}" ]; then
+  if command -v elisp >/dev/null 2>&1; then
+    EMACS=elisp
+  else
+    EMACS=emacs
+  fi
+fi
 TEMP_DIR=$(mktemp -d "$PROJECT_DIR/.eliscript-test.XXXXXX")
 trap 'rm -rf "$TEMP_DIR"' EXIT INT TERM
 
@@ -321,7 +328,7 @@ SEED_RAM_REAL_EMACS="${EMACS:-emacs}" bun --eval '
   const root=process.env.SEED_RAM_PROJECT_DIR,temporary=process.env.SEED_RAM_TEMP_DIR;
   const compiler=join(root,"compiler"),realEmacs=process.env.SEED_RAM_REAL_EMACS;
   const realScript=join(compiler,"eliscript-cli.el"),observerScript=join(temporary,"seed-ram-observer.el");
-  writeFileSync(observerScript,";;; -*- lexical-binding: t; -*-\n(eval (read (getenv \"SEED_RAM_OBSERVER\")))\n(load (getenv \"SEED_RAM_REAL_SCRIPT\") nil t)\n");
+  writeFileSync(observerScript,";;; -*- lexical-binding: t; -*-\n(eval (read (getenv \"SEED_RAM_OBSERVER\")))\n(load (getenv \"SEED_RAM_REAL_SCRIPT\") nil t)\n(kill-emacs 0)\n");
   const wrapper=join(temporary,"seed-ram-emacs");
   writeFileSync(wrapper,"#!/bin/sh\nset -eu\n[ \"$#\" -ge 4 ] && [ \"$1\" = --batch ] && [ \"$2\" = -Q ] && [ \"$3\" = --script ] && [ \"$4\" = \"$SEED_RAM_REAL_SCRIPT\" ] || exit 97\nseed_batch=$1\nseed_quick=$2\nseed_script=$3\nshift 4\nexec \"$SEED_RAM_REAL_EMACS\" \"$seed_batch\" \"$seed_quick\" \"$seed_script\" \"$SEED_RAM_OBSERVER_SCRIPT\" \"$@\"\n");
   chmodSync(wrapper,0o700);

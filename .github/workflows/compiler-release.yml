@@ -28,16 +28,15 @@ jobs:
           - name: linux-arm64-stage3
             os: ubuntu-24.04-arm
             architecture: arm64
-            emacs: "32.0.50"
-            emacsCommit: "fd7afced4036fc1a221567d70705d20a2bd64713"
+            elisp: "0.0.2"
             native_target: arm64-linux
           - name: macos-stage3
             os: macos-15
             architecture: arm64
-            emacs: "32.0.50"
-            emacsCommit: "fd7afced4036fc1a221567d70705d20a2bd64713"
+            elisp: "0.0.2"
             native_target: arm64-macos
     env:
+      EMACS: elisp
       NATIVE_TARGET: ${{ matrix.native_target }}
       BUN_TEST_RUNNER: tools/testing/final-functional-scope.mjs
     steps:
@@ -46,35 +45,29 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Install Emacs source build prerequisites
+      - name: Install pinned FEmacs elisp
         run: |
-          case "$(uname -s)" in
-            Linux)
-              sudo apt-get update
-              sudo apt-get install -y build-essential autoconf automake texinfo libncurses-dev pkg-config
-              ;;
-            Darwin)
-              brew install autoconf automake texinfo
-              echo "$(brew --prefix texinfo)/bin" >> "$GITHUB_PATH"
-              ;;
+          case "$(uname -s):$(uname -m)" in
+            Linux:x86_64|Linux:amd64) elisp_target=x86_64-unknown-linux-gnu ;;
+            Linux:aarch64|Linux:arm64) elisp_target=aarch64-unknown-linux-gnu ;;
+            Darwin:x86_64) elisp_target=x86_64-apple-darwin ;;
+            Darwin:arm64|Darwin:aarch64) elisp_target=aarch64-apple-darwin ;;
             *) exit 1 ;;
           esac
-      - name: Build pinned Emacs from source
-        env:
-          EMACS_SOURCE: https://github.com/emacs-mirror/emacs
-          EMACS_COMMIT: ${{ matrix.emacsCommit }}
-        run: |
-          git init "$RUNNER_TEMP/emacs-src"
-          git -C "$RUNNER_TEMP/emacs-src" remote add origin "$EMACS_SOURCE"
-          git -C "$RUNNER_TEMP/emacs-src" fetch --depth 1 origin "$EMACS_COMMIT"
-          git -C "$RUNNER_TEMP/emacs-src" checkout --detach FETCH_HEAD
-          test "$(git -C "$RUNNER_TEMP/emacs-src" rev-parse HEAD)" = "$EMACS_COMMIT"
-          cd "$RUNNER_TEMP/emacs-src"
-          ./autogen.sh
-          ./configure --prefix="$RUNNER_TEMP/emacs-install" --without-x --without-ns --without-native-compilation --without-gnutls
-          make -j"$(getconf _NPROCESSORS_ONLN)"
-          make install
-          echo "$RUNNER_TEMP/emacs-install/bin" >> "$GITHUB_PATH"
+          elisp_version=0.0.2
+          elisp_archive="femacs-v$elisp_version-$elisp_target.tar.gz"
+          elisp_base="https://github.com/liuchong/femacs/releases/download/v0.0.2"
+          elisp_directory="$RUNNER_TEMP/eliscript-elisp"
+          mkdir -p "$elisp_directory/bin"
+          cd "$elisp_directory"
+          curl --fail --silent --show-error --location --connect-timeout 10 --max-time 60 --retry 2 --retry-delay 1 --retry-max-time 60 "$elisp_base/$elisp_archive" --output "$elisp_archive"
+          curl --fail --silent --show-error --location --connect-timeout 10 --max-time 60 --retry 2 --retry-delay 1 --retry-max-time 60 "$elisp_base/SHA256SUMS.txt" --output SHA256SUMS.txt
+          awk -v file="$elisp_archive" '$2 == file { print }' SHA256SUMS.txt > elisp.sha256
+          test -s elisp.sha256
+          shasum -a 256 -c elisp.sha256
+          tar -xzf "$elisp_archive" -C "$elisp_directory/bin" elisp
+          "$elisp_directory/bin/elisp" cache warm --quiet
+          echo "$elisp_directory/bin" >> "$GITHUB_PATH"
       - name: Install Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
@@ -101,8 +94,8 @@ jobs:
       - name: Record toolchain
         run: |
           uname -a
-          emacs --version
-          test "$(emacs --version | head -n 1)" = "GNU Emacs ${{ matrix.emacs }}"
+          elisp --version
+          test "$(elisp --version | head -n 1)" = "elisp 0.0.2"
           bun --version
           node --version
           test "$(bun -p 'process.arch')" = "${{ matrix.architecture }}"

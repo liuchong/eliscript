@@ -149,7 +149,9 @@
       (let* ((matrix (JSON/parse (await (readFile (resolve root "contracts/compatibility-matrix.json") "utf8"))))
              (workflow (renderCompilerReleaseWorkflow matrix)))
         (js-call (js-array "on:\n  workflow_dispatch:\n" "name: linux-arm64-stage3" "name: macos-stage3"
-                   "ubuntu-24\\.04-arm" "macos-15" "make compiler-release-ci" "make compiler-platform-ci" "id: compiler-release"
+                   "ubuntu-24\\.04-arm" "macos-15" "EMACS: elisp" "elisp: \"0\\.0\\.2\""
+                   "SHA256SUMS\\.txt" "test \"\\$\\(elisp --version \\| head -n 1\\)\" = \"elisp 0\\.0\\.2\""
+                   "make compiler-release-ci" "make compiler-platform-ci" "id: compiler-release"
                    "exhaustive:" "type: boolean" "default: false" "inputs.exhaustive && 360 \\|\\| 45"
                    "Preserve failed compiler diagnostics\n        if: failure\\(\\)" "retention-days: 1"
                    "Install browser engines for final compiler validation\n        if: inputs.exhaustive"
@@ -157,6 +159,7 @@
                    "make byte-compile" "upload-artifact" "\\.eliscript-cache/test-results/"
                    "BUN_TEST_RUNNER: tools/testing/final-functional-scope\\.mjs")
           :forEach (lambda (text) (js-call assert :match workflow (pattern text))))
+        (js-call assert :doesNotMatch workflow (pattern "emacs-mirror/emacs"))
         (js-call assert :doesNotMatch workflow (pattern "STAGE3_SHARD_INDEX|STAGE3_SHARD_COUNT|--shard-index|-shard-|branches: \\[master"))
         (js-call assert :doesNotMatch workflow (pattern "record-grid|bootstrap-all|--host wasm|--host native"))
         (js-call assert :doesNotMatch workflow (pattern "timeout-minutes: (10|30)\\b"))

@@ -3,7 +3,7 @@
   (import "node:fs" readFileSync)
   (import "node:path" resolve)
   (import "../../backends/build.mjs" root)
-  (import "../render-workflow.mjs" renderToolchainSteps validateCompatibilityMatrix)
+  (import "../render-workflow.mjs" ELISP_VERSION renderElispToolchainSteps validateCompatibilityMatrix)
 
   (defconst release-workflow-path ".github/workflows/compiler-release.yml")
   (defconst release-artifact-action
@@ -19,8 +19,7 @@
     (let* ((validated (validateCompatibilityMatrix matrix))
            (systems (js-call (get validated :systems) :filter
              (lambda (system) (= (get system :architecture) "arm64"))))
-           (platforms (new globalThis.Set)) (rows (js-array)) (index 0)
-           (versions (get validated :emacsVersions)))
+           (platforms (new globalThis.Set)) (rows (js-array)) (index 0))
       (while (< index (js-length systems))
         (let* ((system (aref systems index))
                (platform (release-system-platform system)))
@@ -29,8 +28,7 @@
             (+ "          - name: " (get system :id) "-stage3\n"
                "            os: " (get system :runner) "\n"
                "            architecture: arm64\n"
-               "            emacs: \"" (aref versions (1- (js-length versions))) "\"\n"
-               "            emacsCommit: \"" (get (get (get validated :emacsInstall) (aref versions (1- (js-length versions)))) :commit) "\"\n"
+               "            elisp: \"" ELISP_VERSION "\"\n"
                "            native_target: " (if (= platform "linux") "arm64-linux" "arm64-macos"))))
         (setq index (1+ index)))
       (unless (and (js-call platforms :has "linux") (js-call platforms :has "macos"))
@@ -47,9 +45,9 @@
          "    timeout-minutes: ${{ inputs.exhaustive && 360 || 45 }}\n"
          "    strategy:\n      fail-fast: false\n      matrix:\n        include:\n"
          (js-call rows :join "\n") "\n"
-         "    env:\n      NATIVE_TARGET: ${{ matrix.native_target }}\n"
+         "    env:\n      EMACS: elisp\n      NATIVE_TARGET: ${{ matrix.native_target }}\n"
          "      BUN_TEST_RUNNER: tools/testing/final-functional-scope.mjs\n"
-         "    steps:\n" (renderToolchainSteps matrix)
+         "    steps:\n" (renderElispToolchainSteps matrix)
          "      - name: Install locked dependencies\n        run: bun install --frozen-lockfile\n"
          "      - name: Install browser engines for final compiler validation\n"
          "        if: inputs.exhaustive\n"

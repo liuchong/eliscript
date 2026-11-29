@@ -1,1 +1,27 @@
-../tools/bootstrap-command.el
+#!/usr/bin/env sh
+set -eu
+
+SOURCE="$0"
+while [ -L "$SOURCE" ]; do
+  DIR=$(CDPATH= cd -- "$(dirname -- "$SOURCE")" && pwd)
+  SOURCE=$(readlink "$SOURCE")
+  case "$SOURCE" in
+    /*) ;;
+    *) SOURCE="$DIR/$SOURCE" ;;
+  esac
+done
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$SOURCE")" && pwd)
+PROJECT_DIR=$(dirname -- "$SCRIPT_DIR")
+if [ -z "${EMACS:-}" ]; then
+  if command -v elisp >/dev/null 2>&1; then
+    EMACS=elisp
+  else
+    EMACS=emacs
+  fi
+fi
+
+exec "$EMACS" --batch -Q \
+  --script "$PROJECT_DIR/tools/bootstrap-seed.el" \
+  -- "$PROJECT_DIR" "${ELISCRIPT_BOOTSTRAP_OUT_DIR:-$PROJECT_DIR/dist/bootstrap}" \
+  symbol syntax reader formatter expander transient-analysis \
+  analyzer ir lower source-map emitter project compiler

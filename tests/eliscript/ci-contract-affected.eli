@@ -63,14 +63,18 @@
         "install --with-deps chromium firefox webkit"
         "bun tools/testing/file-workers.mjs tests/direct-wasm-backend.test.mjs tests/wasm-managed-array-search.test.mjs tests/wasm-managed-array-construction.test.mjs tests/wasm-managed-object-properties.test.mjs tests/wasm-managed-exceptions-browser.test.mjs tests/wasm-managed-symbols.test.mjs 2>&1 | tee"
         "set -o pipefail" "timeout-minutes: 90"
-        "emacsCommit: \"fd7afced4036fc1a221567d70705d20a2bd64713\""
-        "EMACS_COMMIT: ${{ matrix.emacsCommit }}"
+        "EMACS: elisp"
+        "elisp: \"0.0.2\""
+        "SHA256SUMS.txt"
+        "shasum -a 256 -c elisp.sha256"
+        "test \"$(elisp --version | head -n 1)\" = \"elisp 0.0.2\""
         "id: chromium"
         "if: \"!cancelled() && steps.chromium.outcome != 'skipped'\""
         "test \"$(bun -p 'process.arch')\" = \"${{ matrix.architecture }}\""
         "test \"$(node -p 'process.arch')\" = \"${{ matrix.architecture }}\""
         "if: always()" (str "actions/upload-artifact@" (get (get contract :artifactAction) :revision))) :forEach
-        (lambda (text) (js-call assert :ok (js-call workflow :includes text))))))
+        (lambda (text) (js-call assert :ok (js-call workflow :includes text))))
+      (js-call assert :strictEqual (js-call workflow :includes "emacs-mirror/emacs") false)))
   (defasync runCompatibilityWorkflowCase ()
     (let ((report (await (checkCompatibilityWorkflow (js-object :root root)))))
       (js-call assert :strictEqual (get report :jobs) 9)
@@ -93,7 +97,9 @@
            (makefile (await (readFile (resolve root "Makefile") "utf8")))
            (workflow (renderWorkflow baseline)) (validated (validateCompatibilityMatrix baseline))
            (rows (Array/from (js-call workflow :matchAll (new globalThis.RegExp
-             "          - name: ([^\\n]+)\\n            os: ([^\\n]+)\\n            architecture: ([^\\n]+)\\n            emacs: \"([^\"\\n]+)\"\\n            emacsCommit: \"([^\"\\n]+)\"\\n            shard: (\\d+)$" "gm"))))
+             "          - name: ([^\\n]+)\\n            os: ([^\\n]+)\\n            architecture: ([^\\n]+)\\n            elisp: \"([^\"\\n]+)\"\\n            shard: (\\d+)$" "gm"))))
+           (editor-rows (Array/from (js-call workflow :matchAll (new globalThis.RegExp
+             "          - name: ([^\\n]+)\\n            os: ([^\\n]+)\\n            architecture: ([^\\n]+)\\n            emacs: \"([^\"\\n]+)\"\\n            emacsCommit: \"([^\"\\n]+)\"$" "gm"))))
            (inventories (js-call (js-array "test-core" "test-applications") :map (lambda (target)
              (let* ((start (js-call makefile :indexOf (str target ":")))
                     (end (js-call makefile :indexOf "\n\n" start)))
@@ -104,6 +110,7 @@
       (js-call assert :strictEqual (get validated :acceptanceJobs) 3)
       (js-call assert :strictEqual (get validated :testFileShards) 3)
       (js-call assert :strictEqual (js-length rows) (get validated :jobs))
+      (js-call assert :strictEqual (js-length editor-rows) 2)
       (js-call assert :strictEqual (js-length inventories) 2)
       (js-call inventories :forEach (lambda (files)
         (let ((sharded (js-call (js-array 1 2 3) :flatMap (lambda (s) (partitionTestFiles files s 3)))))
@@ -112,14 +119,23 @@
           (js-call assert :strictEqual (js-length sharded) (js-length files))
           (js-call assert :strictEqual (get (new globalThis.Set sharded) :size) (js-length files)))))
       (js-call assert :deepStrictEqual
-        (js-call rows :map (lambda (row) (js-object :name (aref row 1) :os (aref row 2) :arch (aref row 3) :emacs (aref row 4) :emacsCommit (aref row 5) :shard (globalThis.Number (aref row 6)))))
+        (js-call rows :map (lambda (row) (js-object :name (aref row 1) :os (aref row 2) :arch (aref row 3) :elisp (aref row 4) :shard (globalThis.Number (aref row 5)))))
         (js-call (js-array
-          (js-object :name "linux-emacs-32.0.50" :os "ubuntu-24.04" :arch "x64" :emacs "32.0.50" :emacsCommit "fd7afced4036fc1a221567d70705d20a2bd64713")
-          (js-object :name "linux-arm64-emacs-32.0.50" :os "ubuntu-24.04-arm" :arch "arm64" :emacs "32.0.50" :emacsCommit "fd7afced4036fc1a221567d70705d20a2bd64713")
-          (js-object :name "macos-emacs-32.0.50" :os "macos-15" :arch "arm64" :emacs "32.0.50" :emacsCommit "fd7afced4036fc1a221567d70705d20a2bd64713"))
+          (js-object :name "linux-elisp-0.0.2" :os "ubuntu-24.04" :arch "x64" :elisp "0.0.2")
+          (js-object :name "linux-arm64-elisp-0.0.2" :os "ubuntu-24.04-arm" :arch "arm64" :elisp "0.0.2")
+          (js-object :name "macos-elisp-0.0.2" :os "macos-15" :arch "arm64" :elisp "0.0.2"))
           :flatMap (lambda (machine) (js-call (js-array 1 2 3) :map (lambda (s) (Object/assign (js-object) machine (js-object :name (str (get machine :name) "-shard-" s "-of-3") :shard s)))))))
+      (js-call assert :deepStrictEqual
+        (js-call editor-rows :map (lambda (row) (js-object :name (aref row 1) :os (aref row 2) :arch (aref row 3) :emacs (aref row 4) :emacsCommit (aref row 5))))
+        (js-array
+          (js-object :name "linux-editor-org-emacs-32.0.50" :os "ubuntu-24.04" :arch "x64" :emacs "32.0.50" :emacsCommit "fd7afced4036fc1a221567d70705d20a2bd64713")
+          (js-object :name "macos-editor-org-emacs-32.0.50" :os "macos-15" :arch "arm64" :emacs "32.0.50" :emacsCommit "fd7afced4036fc1a221567d70705d20a2bd64713")))
       (js-call (js-array
         "on:\n  workflow_dispatch:\n\n"
+        "EMACS: elisp"
+        "SHA256SUMS.txt"
+        "shasum -a 256 -c elisp.sha256"
+        "test \"$(elisp --version | head -n 1)\" = \"elisp 0.0.2\""
         "EMACS_COMMIT: ${{ matrix.emacsCommit }}"
         "git -C \"$RUNNER_TEMP/emacs-src\" fetch --depth 1 origin \"$EMACS_COMMIT\""
         "test \"$(git -C \"$RUNNER_TEMP/emacs-src\" rev-parse HEAD)\" = \"$EMACS_COMMIT\""
@@ -130,14 +146,19 @@
         "run: make bootstrap-release"
         "Prepare the release package"
         "run: make prepare-release-package"
+        "run: make test-core && make test-pre-bootstrap-originals"
+        "run: make byte-compile"
+        "run: make test-editor"
+        "run: make test-applications"
+        "run: make byte-compile-org"
         "ELISCRIPT_PREPARED_STAGE3: \"1\""
+        "ELISCRIPT_SKIP_EDITOR_TESTS: \"1\""
         "id: test-suite"
         "if: \"!cancelled() && steps.test-suite.outcome != 'skipped'\""
         "Preserve compatibility test evidence"
         ".eliscript-cache/test-results/"
         "timeout-minutes: 90" "fail-fast: false") :forEach
         (lambda (text) (js-call assert :ok (js-call workflow :includes text))))
-      (js-call (get baseline :commands) :forEach (lambda (command) (js-call assert :ok (js-call workflow :includes (str "run: " command)))))
       (js-call assert :strictEqual (js-call workflow :includes "ELISCRIPT_SEQUENCE_FUNCTIONAL_RUNTIME_PROFILE") false)
       (js-call assert :strictEqual (js-call workflow :includes "ELISCRIPT_DEFER_PERFORMANCE_ACCEPTANCE") false)
       (js-call assert :strictEqual (js-call workflow :includes "timeout-minutes: 240") false)
@@ -155,7 +176,7 @@
       (js-call (js-array "cli-test.sh" "project-cli-test.sh" "check-cli-test.sh" "format-cli-test.sh" "application-cli-test.sh")
         :forEach (lambda (script) (js-call assert :ok (js-call makefile :includes (str "./tests/" script)))))
       (js-call assert :strictEqual (js-length (Array/from (js-call makefile :matchAll
-        (new globalThis.RegExp "ert-run-tests-batch-and-exit" "g")))) 2)
+        (new globalThis.RegExp "ert-run-tests-batch-and-exit" "g")))) 4)
       (js-call assert :strictEqual (js-call (new globalThis.RegExp "[|][|] true|--test-name-pattern|continue-on-error|if:.*matrix") :test workflow) false)))
   (defasync runWorkflowCommandsCase ()
     (let* ((baseline (JSON/parse (await (readFile (resolve root "contracts/compatibility-matrix.json") "utf8"))))
@@ -169,7 +190,11 @@
       (Reflect/deleteProperty strict "performanceAcceptance")
       (js-call assert :ok (js-call (renderWorkflow strict) :includes "timeout-minutes: 90"))
       (js-call (js-array "BUN_TEST_RUNNER: tools/testing/file-workers.mjs"
-        "run: bun run test" "run: make byte-compile") :forEach
+        "run: make test-core && make test-pre-bootstrap-originals"
+        "run: make test-editor"
+        "run: make test-applications"
+        "run: make byte-compile"
+        "run: make byte-compile-org") :forEach
         (lambda (text) (js-call assert :ok (js-call workflow :includes text))))
       (js-call assert :strictEqual (get (get package :scripts) :test) "make test")
       (js-call assert :strictEqual (js-length (Array/from (js-call makefile :matchAll

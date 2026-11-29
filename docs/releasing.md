@@ -7,10 +7,16 @@ This page records the maintained release procedure for the `eliscript`
 package. It is a procedure, not a decision: the package is prepared and
 verifiable, and nothing is published until a release is explicitly authorized.
 
-The current Emacs baseline is **32.0.50**. CI builds the source revision pinned
-in `contracts/compatibility-matrix.json` and verifies the resulting version;
-it must not follow a moving snapshot. Future baseline changes only upgrade to
-an official stable release above 32.0.50, unless the user explicitly requests
+Headless Stage 0 bootstrapping, core strict byte compilation
+(`make byte-compile`), release verification, and Pages builds prefer pinned
+prebuilt FEmacs `elisp v0.0.2` (verified via `SHA256SUMS.txt` on CI, or
+auto-detected on `PATH` ahead of `emacs`). The full-editor / Org compatibility
+baseline (`make byte-compile-org`, `make test-editor`, `make test-applications`,
+and `bin/eliscript-org`) remains pinned **GNU Emacs 32.0.50**. CI builds that
+GNU Emacs source revision pinned in `contracts/compatibility-matrix.json` and
+verifies the resulting version in the `editor-org` compatibility job; it must
+not follow a moving snapshot. Future baseline changes only upgrade to an
+official stable release above 32.0.50, unless the user explicitly requests
 another choice. Retained reports from older Emacs versions remain historical
 evidence and do not satisfy current compatibility acceptance.
 
@@ -282,7 +288,8 @@ allowlist.
 
 ## Prerequisites
 
-Building the compiler needs Emacs, because the seed compiler is Emacs Lisp.
+Building the compiler needs headless FEmacs `elisp` (`0.0.2+`, preferred on
+`PATH`) or GNU Emacs, because the seed compiler is Emacs Lisp.
 `prepack` runs that build, so packing or publishing always ships a compiler
 derived from the current sources:
 

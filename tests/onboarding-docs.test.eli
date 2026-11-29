@@ -93,6 +93,6 @@
                (expression (str "(progn (add-to-list 'load-path " (JSON/stringify editor) ") (require 'eliscript-mode)"
                  " (with-temp-buffer (setq buffer-file-name \"example.eli\") (set-auto-mode)"
                  " (unless (eq major-mode 'eliscript-mode) (error \"Eliscript auto mode is not registered\"))))")))
-          (await (run (js-array "emacs" "--batch" "-Q" "--eval" expression))))
+          (await (run (js-array (or (get (get process :env) :EMACS) "emacs") "--batch" "-Q" "--eval" expression))))
         (finally (await (rm temporaryRoot (js-object :recursive t :force t))))))) 30000)
 )

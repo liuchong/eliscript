@@ -24,11 +24,14 @@ modules, and bootstraps a compiler written in Eliscript itself.
 
 ## Quick Start
 
-Building from source needs GNU Emacs 29 or newer (CI and release verification
-build pinned GNU Emacs 32.0.50), Bun 1.4 or newer, and Node.js 24 or newer. The
-compiled Stage 3 compiler ships in the release tarball (`eliscript@0.1.4`), so
-a consumer needs only Node.js 24+ or Bun 1.4+; releases are published to GitHub
-Releases and the npm registry (`eliscript`).
+Building from source needs either headless [FEmacs `elisp`](https://femacs.com/)
+(`0.0.2` or newer, auto-detected first when present on `PATH` for Stage 0 seed
+bootstrapping and core byte compilation) or GNU Emacs 29 or newer (pinned GNU
+Emacs 32.0.50 for CI full-editor and Org compatibility; override either host
+with `EMACS=...`), Bun 1.4 or newer, and Node.js 24 or newer. The compiled Stage
+3 compiler ships in the release tarball (`eliscript@0.1.4`), so a consumer needs
+only Node.js 24+ or Bun 1.4+; releases are published to GitHub Releases and the
+npm registry (`eliscript`).
 
 ```sh
 bun install --frozen-lockfile
@@ -181,8 +184,10 @@ not the comparison rule. This fixed-point check does not substitute for the fina
 stage3 JavaScript/WASM/native program acceptance.
 
 ```sh
-make byte-compile       # Emacs Lisp with warnings as errors
+make byte-compile       # Core non-Org Emacs Lisp via elisp or GNU Emacs (warnings as errors)
+make byte-compile-org   # Org editor layer via full GNU Emacs
 make test-core          # contracts and the framework-neutral suite
+make test-editor        # interactive eliscript-mode ERT suite via full GNU Emacs
 make test-applications  # maintained application consumers
 make check-browsers     # three engines against the generated site
 ```

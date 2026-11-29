@@ -1,4 +1,5 @@
-EMACS ?= emacs
+EMACS := $(if $(strip $(EMACS)),$(EMACS),$(if $(shell command -v elisp 2>/dev/null),elisp,emacs))
+FULL_EMACS ?= $(if $(filter elisp %/elisp,$(EMACS)),emacs,$(EMACS))
 BUN ?= bun
 NODE ?= node
 # A prepared stage3 build may hand its already-generated tools and package to
@@ -102,7 +103,7 @@ compiler-release-ci: bootstrap-release
 	ELISCRIPT_PREPARED_STAGE3=1 ELISCRIPT_DEFER_SUITE_FINALIZE=1 $(MAKE) test-bootstrap-artifacts
 	@$(SUITE_FINALIZE) compiler-release-ci "$(RELEASE_CI_SUITE_STEPS)"
 
-.PHONY: test test-pre-bootstrap test-pre-bootstrap-originals test-bootstrap-artifacts test-core test-applications check-contracts byte-compile bootstrap-backends
+.PHONY: test test-pre-bootstrap test-pre-bootstrap-originals test-bootstrap-artifacts test-core test-editor test-applications check-contracts byte-compile byte-compile-org byte-compile-all bootstrap-backends
 test: test-core test-applications
 
 test: test-pre-bootstrap-originals
@@ -151,7 +152,6 @@ test-core: check-contracts
 		-l tests/eliscript-portable-depth-tests.el \
 		-l tests/eliscript-evaluation-tests.el \
 		-l tests/eliscript-project-tests.el \
-		-l tests/eliscript-mode-tests.el \
 		-l tests/eliscript-repl-tests.el \
 		-l tests/eliscript-worker-tests.el \
 		-l tests/eliscript-service-tests.el \
@@ -161,6 +161,9 @@ test-core: check-contracts
 		-l tests/eliscript-clean-tests.el \
 		-l tests/eliscript-syntax-tests.el \
 		-f ert-run-tests-batch-and-exit
+ifneq ($(ELISCRIPT_SKIP_EDITOR_TESTS),1)
+	$(FULL_EMACS) --batch -Q -L compiler -L editor -L tools -L tools/worker -L tests -l tests/eliscript-mode-tests.el -f ert-run-tests-batch-and-exit
+endif
 	$(SUITE_STEP) test test-core/bun-files "" -- $(BUN) $(BUN_TEST_RUNNER) ./tests/conformance.test.mjs ./tests/compiler-parity-corpus.test.mjs \
 		./tests/stable-compatibility-corpus.test.mjs \
 		./tests/public-surface.test.mjs \
@@ -515,6 +518,11 @@ test-core: check-contracts
 	PATH="$(dir $(shell command -v $(BUN))):$$PATH" $(SUITE_STEP) test test-core/format-cli-test "" -- ./tests/format-cli-test.sh
 	$(if $(filter test test-pre-bootstrap,$(MAKECMDGOALS)),,@$(SUITE_FINALIZE) test "$(CORE_SUITE_STEPS)")
 
+test-editor:
+	$(FULL_EMACS) --batch -Q -L compiler -L editor -L tools -L tools/worker -L tests \
+		-l tests/eliscript-mode-tests.el \
+		-f ert-run-tests-batch-and-exit
+
 .PHONY: prepare-application-assets
 prepare-application-assets: bootstrap-backends
 	$(SUITE_PREREQ) test prepare-application-assets/build-browser "" -- $(BUN) run build:browser
@@ -522,7 +530,7 @@ prepare-application-assets: bootstrap-backends
 	$(if $(filter test test-pre-bootstrap test-applications,$(MAKECMDGOALS)),,@$(SUITE_FINALIZE) test "$(APPLICATION_PREREQ_STEPS)")
 
 test-applications: prepare-application-assets
-	$(SUITE_STEP) test test-applications/ert prepare-application-assets/build-browser,prepare-application-assets/build-dogfood-browser -- $(EMACS) --batch -Q -L tools/org -L tests \
+	$(SUITE_STEP) test test-applications/ert prepare-application-assets/build-browser,prepare-application-assets/build-dogfood-browser -- $(FULL_EMACS) --batch -Q -L tools/org -L tests \
 		-l tests/eliscript-org-tests.el \
 		-f ert-run-tests-batch-and-exit
 	$(SUITE_STEP) test test-applications/bun-files prepare-application-assets/build-browser,prepare-application-assets/build-dogfood-browser -- $(BUN) $(BUN_TEST_RUNNER) ./tests/vite-plugin.test.mjs ./tests/org-vite-plugin.test.mjs \
@@ -597,7 +605,12 @@ endif
 	$(if $(filter test test-pre-bootstrap test-core,$(MAKECMDGOALS)),,@$(SUITE_FINALIZE) test "$(CONTRACT_SUITE_STEPS)")
 
 byte-compile:
-	EMACS="$(EMACS)" ./tools/ci/strict-byte-compile.sh
+	$(EMACS) --batch -Q --script tools/ci/strict-byte-compile.el -- --scope core
+
+byte-compile-org:
+	$(FULL_EMACS) --batch -Q --script tools/ci/strict-byte-compile.el -- --scope org
+
+byte-compile-all: byte-compile byte-compile-org
 
 .PHONY: clean clean-check
 clean:

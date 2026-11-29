@@ -18,65 +18,161 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
+      EMACS: elisp
       BUN_TEST_RUNNER: tools/testing/file-workers.mjs --shard-index ${{ matrix.shard }} --shard-count 3
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: linux-emacs-32.0.50-shard-1-of-3
+          - name: linux-elisp-0.0.2-shard-1-of-3
+            os: ubuntu-24.04
+            architecture: x64
+            elisp: "0.0.2"
+            shard: 1
+          - name: linux-elisp-0.0.2-shard-2-of-3
+            os: ubuntu-24.04
+            architecture: x64
+            elisp: "0.0.2"
+            shard: 2
+          - name: linux-elisp-0.0.2-shard-3-of-3
+            os: ubuntu-24.04
+            architecture: x64
+            elisp: "0.0.2"
+            shard: 3
+          - name: linux-arm64-elisp-0.0.2-shard-1-of-3
+            os: ubuntu-24.04-arm
+            architecture: arm64
+            elisp: "0.0.2"
+            shard: 1
+          - name: linux-arm64-elisp-0.0.2-shard-2-of-3
+            os: ubuntu-24.04-arm
+            architecture: arm64
+            elisp: "0.0.2"
+            shard: 2
+          - name: linux-arm64-elisp-0.0.2-shard-3-of-3
+            os: ubuntu-24.04-arm
+            architecture: arm64
+            elisp: "0.0.2"
+            shard: 3
+          - name: macos-elisp-0.0.2-shard-1-of-3
+            os: macos-15
+            architecture: arm64
+            elisp: "0.0.2"
+            shard: 1
+          - name: macos-elisp-0.0.2-shard-2-of-3
+            os: macos-15
+            architecture: arm64
+            elisp: "0.0.2"
+            shard: 2
+          - name: macos-elisp-0.0.2-shard-3-of-3
+            os: macos-15
+            architecture: arm64
+            elisp: "0.0.2"
+            shard: 3
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install pinned FEmacs elisp
+        run: |
+          case "$(uname -s):$(uname -m)" in
+            Linux:x86_64|Linux:amd64) elisp_target=x86_64-unknown-linux-gnu ;;
+            Linux:aarch64|Linux:arm64) elisp_target=aarch64-unknown-linux-gnu ;;
+            Darwin:x86_64) elisp_target=x86_64-apple-darwin ;;
+            Darwin:arm64|Darwin:aarch64) elisp_target=aarch64-apple-darwin ;;
+            *) exit 1 ;;
+          esac
+          elisp_version=0.0.2
+          elisp_archive="femacs-v$elisp_version-$elisp_target.tar.gz"
+          elisp_base="https://github.com/liuchong/femacs/releases/download/v0.0.2"
+          elisp_directory="$RUNNER_TEMP/eliscript-elisp"
+          mkdir -p "$elisp_directory/bin"
+          cd "$elisp_directory"
+          curl --fail --silent --show-error --location --connect-timeout 10 --max-time 60 --retry 2 --retry-delay 1 --retry-max-time 60 "$elisp_base/$elisp_archive" --output "$elisp_archive"
+          curl --fail --silent --show-error --location --connect-timeout 10 --max-time 60 --retry 2 --retry-delay 1 --retry-max-time 60 "$elisp_base/SHA256SUMS.txt" --output SHA256SUMS.txt
+          awk -v file="$elisp_archive" '$2 == file { print }' SHA256SUMS.txt > elisp.sha256
+          test -s elisp.sha256
+          shasum -a 256 -c elisp.sha256
+          tar -xzf "$elisp_archive" -C "$elisp_directory/bin" elisp
+          "$elisp_directory/bin/elisp" cache warm --quiet
+          echo "$elisp_directory/bin" >> "$GITHUB_PATH"
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+      - name: Install Node
+        run: |
+          case "$(uname -s)" in
+            Linux) node_platform=linux ;;
+            Darwin) node_platform=darwin ;;
+            *) exit 1 ;;
+          esac
+          node_version=24.22.3
+          node_archive="node-v$node_version-$node_platform-${{ matrix.architecture }}.tar.gz"
+          node_directory="$RUNNER_TEMP/eliscript-node"
+          mkdir -p "$node_directory"
+          cd "$node_directory"
+          curl --fail --silent --show-error --location --connect-timeout 10 --max-time 60 --retry 2 --retry-delay 1 --retry-max-time 60 "https://nodejs.org/dist/v$node_version/$node_archive" --output "$node_archive"
+          curl --fail --silent --show-error --location --connect-timeout 10 --max-time 60 --retry 2 --retry-delay 1 --retry-max-time 60 "https://nodejs.org/dist/v$node_version/SHASUMS256.txt" --output SHASUMS256.txt
+          awk -v file="$node_archive" '$2 == file { print }' SHASUMS256.txt > node.sha256
+          test -s node.sha256
+          shasum -a 256 -c node.sha256
+          tar -xzf "$node_archive"
+          echo "$node_directory/node-v$node_version-$node_platform-${{ matrix.architecture }}/bin" >> "$GITHUB_PATH"
+      - name: Record toolchain
+        run: |
+          uname -a
+          elisp --version
+          test "$(elisp --version | head -n 1)" = "elisp 0.0.2"
+          bun --version
+          node --version
+          test "$(bun -p 'process.arch')" = "${{ matrix.architecture }}"
+          test "$(node -p 'process.arch')" = "${{ matrix.architecture }}"
+          test "$(node --version)" = "v24.22.3"
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Install Chromium
+        run: bun node_modules/playwright-core/cli.js install --with-deps chromium
+      - name: Build the prepared stage3
+        run: make bootstrap-release
+      - name: Prepare the release package
+        run: make prepare-release-package
+      - name: Run test file shard ${{ matrix.shard }}/3
+        id: test-suite
+        env:
+          ELISCRIPT_PREPARED_STAGE3: "1"
+          ELISCRIPT_SKIP_EDITOR_TESTS: "1"
+        run: make test-core && make test-pre-bootstrap-originals
+      - name: Strict byte compilation
+        if: "!cancelled() && steps.test-suite.outcome != 'skipped'"
+        run: make byte-compile
+      - name: Preserve compatibility test evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: compatibility-${{ matrix.name }}-${{ github.sha }}
+          path: .eliscript-cache/test-results/
+          if-no-files-found: warn
+  editor-org:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-editor-org-emacs-32.0.50
             os: ubuntu-24.04
             architecture: x64
             emacs: "32.0.50"
             emacsCommit: "fd7afced4036fc1a221567d70705d20a2bd64713"
-            shard: 1
-          - name: linux-emacs-32.0.50-shard-2-of-3
-            os: ubuntu-24.04
-            architecture: x64
-            emacs: "32.0.50"
-            emacsCommit: "fd7afced4036fc1a221567d70705d20a2bd64713"
-            shard: 2
-          - name: linux-emacs-32.0.50-shard-3-of-3
-            os: ubuntu-24.04
-            architecture: x64
-            emacs: "32.0.50"
-            emacsCommit: "fd7afced4036fc1a221567d70705d20a2bd64713"
-            shard: 3
-          - name: linux-arm64-emacs-32.0.50-shard-1-of-3
-            os: ubuntu-24.04-arm
-            architecture: arm64
-            emacs: "32.0.50"
-            emacsCommit: "fd7afced4036fc1a221567d70705d20a2bd64713"
-            shard: 1
-          - name: linux-arm64-emacs-32.0.50-shard-2-of-3
-            os: ubuntu-24.04-arm
-            architecture: arm64
-            emacs: "32.0.50"
-            emacsCommit: "fd7afced4036fc1a221567d70705d20a2bd64713"
-            shard: 2
-          - name: linux-arm64-emacs-32.0.50-shard-3-of-3
-            os: ubuntu-24.04-arm
-            architecture: arm64
-            emacs: "32.0.50"
-            emacsCommit: "fd7afced4036fc1a221567d70705d20a2bd64713"
-            shard: 3
-          - name: macos-emacs-32.0.50-shard-1-of-3
+          - name: macos-editor-org-emacs-32.0.50
             os: macos-15
             architecture: arm64
             emacs: "32.0.50"
             emacsCommit: "fd7afced4036fc1a221567d70705d20a2bd64713"
-            shard: 1
-          - name: macos-emacs-32.0.50-shard-2-of-3
-            os: macos-15
-            architecture: arm64
-            emacs: "32.0.50"
-            emacsCommit: "fd7afced4036fc1a221567d70705d20a2bd64713"
-            shard: 2
-          - name: macos-emacs-32.0.50-shard-3-of-3
-            os: macos-15
-            architecture: arm64
-            emacs: "32.0.50"
-            emacsCommit: "fd7afced4036fc1a221567d70705d20a2bd64713"
-            shard: 3
     steps:
       - name: Check out repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -153,15 +249,19 @@ jobs:
         run: make bootstrap-release
       - name: Prepare the release package
         run: make prepare-release-package
-      - name: Run test file shard ${{ matrix.shard }}/3
-        id: test-suite
+      - name: Run Emacs mode ERT suite
+        id: editor-suite
+        run: make test-editor
+      - name: Run application and Org suite
+        id: application-suite
+        if: "!cancelled() && steps.editor-suite.outcome != 'skipped'"
         env:
           ELISCRIPT_PREPARED_STAGE3: "1"
-        run: bun run test
-      - name: Strict byte compilation
-        if: "!cancelled() && steps.test-suite.outcome != 'skipped'"
-        run: make byte-compile
-      - name: Preserve compatibility test evidence
+        run: make test-applications
+      - name: Strict byte compilation (Org editor layer)
+        if: "!cancelled() && steps.editor-suite.outcome != 'skipped'"
+        run: make byte-compile-org
+      - name: Preserve editor and Org test evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

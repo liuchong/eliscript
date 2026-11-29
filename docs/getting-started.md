@@ -14,7 +14,11 @@ global package installation is required.
 The maintained development baseline requires:
 
 - Git
-- Emacs 29 or newer for the seed compiler and editor integration
+- Headless [FEmacs `elisp`](https://femacs.com/) `0.0.2+` (preferred when
+  present on `PATH` for `bin/eliscript-seed*`, `bin/eliscript-clean`, Stage 0
+  bootstrap, and core `make byte-compile`) and/or Emacs 29 or newer (required
+  for interactive `eliscript-mode`, `bin/eliscript-org`, `make test-editor`, and
+  `make byte-compile-org`; set `EMACS=...` to override auto-detection)
 - Bun 1.4 or newer for the default JavaScript host and development commands
 
 On Ubuntu 24.04, install the host prerequisites and Bun with:
@@ -27,7 +31,8 @@ export BUN_INSTALL="$HOME/.bun"
 export PATH="$BUN_INSTALL/bin:$PATH"
 ```
 
-On macOS with Homebrew, use:
+On macOS with Homebrew, use (optionally adding `liuchong/tap/femacs` or
+`https://femacs.com/install.sh --only elisp` for fast headless Stage 0 builds):
 
 ```sh
 brew install git emacs
@@ -343,7 +348,10 @@ make test-core
 make test-applications
 ```
 
-`make byte-compile` checks maintained Emacs Lisp with warnings as errors.
+`make byte-compile` checks core non-Org Emacs Lisp with warnings as errors
+(preferring `elisp` on `PATH` and falling back to `emacs`, while
+`make byte-compile-org`, `make byte-compile-all`, and `make test-editor` cover
+the Org and interactive editor layers on full Emacs).
 `check:contracts` validates specification, API, compatibility, documentation,
 and repository-integrity contracts. `check:integrity` can be run separately to
 diagnose dependency or artifact drift. `make test-core` executes the complete

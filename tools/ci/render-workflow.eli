@@ -5,6 +5,8 @@
   (import "../backends/build.mjs" root)
   (import "./render-workflow-ground.mjs" :as ground)
   (defconst COMPATIBILITY_FILE_SHARDS 3)
+  (defconst ELISP_VERSION "0.0.2")
+  (defconst ELISP_RELEASE_BASE "https://github.com/liuchong/femacs/releases/download/v0.0.2")
   (defconst compatibility-artifact-action
     (get (JSON/parse (readFileSync (resolve root "contracts/browser-compatibility.json") "utf8")) :artifactAction))
   (defconst CompatibilityMatrixError (get ground :CompatibilityMatrixError))
@@ -32,73 +34,211 @@
       (Object/assign (js-object) validated (js-object :testFileShards COMPATIBILITY_FILE_SHARDS
         :jobs (* (js-length pairs) COMPATIBILITY_FILE_SHARDS)
         :acceptanceJobs (* (js-length acceptance-pairs) COMPATIBILITY_FILE_SHARDS)))))
+  (defun renderElispToolchainSteps (matrix)
+    (let* ((validated (validateCompatibilityMatrix matrix))
+           (checkout (js-call (get validated :actions) :get "checkout"))
+           (setup-bun (js-call (get validated :actions) :get "setup-bun"))
+           (node-version (get (get (get validated :localEvidence) :nodeHost) :version)))
+      (+ "      - name: Check out repository\n"
+         "        uses: " (get checkout :repository) "@" (get checkout :revision) " # " (get checkout :label) "\n"
+         "        with:\n"
+         "          persist-credentials: false\n"
+         "          fetch-depth: 0\n"
+         "      - name: Install pinned FEmacs elisp\n"
+         "        run: |\n"
+         "          case \"$(uname -s):$(uname -m)\" in\n"
+         "            Linux:x86_64|Linux:amd64) elisp_target=x86_64-unknown-linux-gnu ;;\n"
+         "            Linux:aarch64|Linux:arm64) elisp_target=aarch64-unknown-linux-gnu ;;\n"
+         "            Darwin:x86_64) elisp_target=x86_64-apple-darwin ;;\n"
+         "            Darwin:arm64|Darwin:aarch64) elisp_target=aarch64-apple-darwin ;;\n"
+         "            *) exit 1 ;;\n"
+         "          esac\n"
+         "          elisp_version=" ELISP_VERSION "\n"
+         "          elisp_archive=\"femacs-v$elisp_version-$elisp_target.tar.gz\"\n"
+         "          elisp_base=\"" ELISP_RELEASE_BASE "\"\n"
+         "          elisp_directory=\"$RUNNER_TEMP/eliscript-elisp\"\n"
+         "          mkdir -p \"$elisp_directory/bin\"\n"
+         "          cd \"$elisp_directory\"\n"
+         "          curl --fail --silent --show-error --location --connect-timeout 10 --max-time 60 --retry 2 --retry-delay 1 --retry-max-time 60 \"$elisp_base/$elisp_archive\" --output \"$elisp_archive\"\n"
+         "          curl --fail --silent --show-error --location --connect-timeout 10 --max-time 60 --retry 2 --retry-delay 1 --retry-max-time 60 \"$elisp_base/SHA256SUMS.txt\" --output SHA256SUMS.txt\n"
+         "          awk -v file=\"$elisp_archive\" '$2 == file { print }' SHA256SUMS.txt > elisp.sha256\n"
+         "          test -s elisp.sha256\n"
+         "          shasum -a 256 -c elisp.sha256\n"
+         "          tar -xzf \"$elisp_archive\" -C \"$elisp_directory/bin\" elisp\n"
+         "          \"$elisp_directory/bin/elisp\" cache warm --quiet\n"
+         "          echo \"$elisp_directory/bin\" >> \"$GITHUB_PATH\"\n"
+         "      - name: Install Bun\n"
+         "        uses: " (get setup-bun :repository) "@" (get setup-bun :revision) " # " (get setup-bun :label) "\n"
+         "        with:\n"
+         "          bun-version: " (get (get validated :javascriptHost) :version) "\n"
+         "      - name: Install Node\n"
+         "        run: |\n"
+         "          case \"$(uname -s)\" in\n"
+         "            Linux) node_platform=linux ;;\n"
+         "            Darwin) node_platform=darwin ;;\n"
+         "            *) exit 1 ;;\n"
+         "          esac\n"
+         "          node_version=" node-version "\n"
+         "          node_archive=\"node-v$node_version-$node_platform-${{ matrix.architecture }}.tar.gz\"\n"
+         "          node_directory=\"$RUNNER_TEMP/eliscript-node\"\n"
+         "          mkdir -p \"$node_directory\"\n"
+         "          cd \"$node_directory\"\n"
+         "          curl --fail --silent --show-error --location --connect-timeout 10 --max-time 60 --retry 2 --retry-delay 1 --retry-max-time 60 \"https://nodejs.org/dist/v$node_version/$node_archive\" --output \"$node_archive\"\n"
+         "          curl --fail --silent --show-error --location --connect-timeout 10 --max-time 60 --retry 2 --retry-delay 1 --retry-max-time 60 \"https://nodejs.org/dist/v$node_version/SHASUMS256.txt\" --output SHASUMS256.txt\n"
+         "          awk -v file=\"$node_archive\" '$2 == file { print }' SHASUMS256.txt > node.sha256\n"
+         "          test -s node.sha256\n"
+         "          shasum -a 256 -c node.sha256\n"
+         "          tar -xzf \"$node_archive\"\n"
+         "          echo \"$node_directory/node-v$node_version-$node_platform-${{ matrix.architecture }}/bin\" >> \"$GITHUB_PATH\"\n"
+         "      - name: Record toolchain\n"
+         "        run: |\n"
+         "          uname -a\n"
+         "          elisp --version\n"
+         "          test \"$(elisp --version | head -n 1)\" = \"elisp " ELISP_VERSION "\"\n"
+         "          bun --version\n"
+         "          node --version\n"
+         "          test \"$(bun -p 'process.arch')\" = \"${{ matrix.architecture }}\"\n"
+         "          test \"$(node -p 'process.arch')\" = \"${{ matrix.architecture }}\"\n"
+         "          test \"$(node --version)\" = \"v" node-version "\"\n")))
+  (defun headless-job-rows (systems shards)
+    (let ((rows (js-array)) (system-index 0))
+      (while (< system-index (js-length systems))
+        (let ((system (aref systems system-index)) (shard 1))
+          (while (<= shard shards)
+            (js-call rows :push
+              (str "          - name: " (get system :id) "-elisp-" ELISP_VERSION "-shard-" shard "-of-" shards
+                   "\n            os: " (get system :runner)
+                   "\n            architecture: " (get system :architecture)
+                   "\n            elisp: \"" ELISP_VERSION "\""
+                   "\n            shard: " shard))
+            (setq shard (1+ shard))))
+        (setq system-index (1+ system-index)))
+      (js-call rows :join "\n")))
+  (defun editor-org-job-rows (validated)
+    (let* ((versions (get validated :emacsVersions))
+           (latest (aref versions (1- (js-length versions))))
+           (commit (get (get (get validated :emacsInstall) latest) :commit))
+           (systems (js-call (get validated :systems) :filter
+                      (lambda (system) (or (= (get system :id) "linux") (= (get system :id) "macos")))))
+           (rows (js-array)) (index 0))
+      (while (< index (js-length systems))
+        (let ((system (aref systems index)))
+          (js-call rows :push
+            (str "          - name: " (get system :id) "-editor-org-emacs-" latest
+                 "\n            os: " (get system :runner)
+                 "\n            architecture: " (get system :architecture)
+                 "\n            emacs: \"" latest "\""
+                 "\n            emacsCommit: \"" commit "\"")))
+        (setq index (1+ index)))
+      (js-call rows :join "\n")))
   (defun renderWorkflow (matrix)
-    (let* ((validated (validateCompatibilityMatrix matrix)) (original (js-call ground :renderWorkflow matrix))
-           (marker "        include:\n") (start (+ (js-call original :indexOf marker) (js-length marker)))
-           (end (js-call original :indexOf "    steps:\n" start)) (rows (js-array))
-           (pairs (compatibility-job-pairs (get validated :systems) (get validated :emacsVersions) (get validated :emacsInstall))))
-      (unless (and (>= (js-call original :indexOf marker) 0) (> end start))
-        (throw (new CompatibilityMatrixError (js-array "workflow matrix boundaries are missing"))))
-      (js-call pairs :forEach (lambda (pair)
-        (let ((system (get pair :system)) (version (get pair :emacs)) (shard 1))
-          (while (<= shard COMPATIBILITY_FILE_SHARDS)
-            (js-call rows :push (str "          - name: " (get system :id) "-emacs-" version "-shard-" shard "-of-" COMPATIBILITY_FILE_SHARDS
-              "\n            os: " (get system :runner) "\n            architecture: " (get system :architecture)
-              "\n            emacs: \"" version "\""
-              "\n            emacsCommit: \"" (get pair :commit) "\""
-              "\n            shard: " shard))
-            (setq shard (+ shard 1))))))
-      (let ((text (str (js-call original :slice 0 start) (js-call rows :join "\n") "\n" (js-call original :slice end))))
-        (setq text (js-call (js-call (js-call (js-call (js-call text
-          :replace "on:\n  push:\n    branches: [master]\n  pull_request:\n  workflow_dispatch:\n\n"
-          "on:\n  workflow_dispatch:\n\n")
-          :replace "      BUN_TEST_RUNNER: tools/testing/file-workers.mjs --shard-index ${{ matrix.shard }} --shard-count 2\n"
-          (str "      BUN_TEST_RUNNER: tools/testing/file-workers.mjs --shard-index ${{ matrix.shard }} --shard-count " COMPATIBILITY_FILE_SHARDS "\n"))
-          :replace "Run test file shard ${{ matrix.shard }}/2" (str "Run test file shard ${{ matrix.shard }}/" COMPATIBILITY_FILE_SHARDS))
-          :replace "        run: bun run test\n" "        id: test-suite\n        run: bun run test\n")
-          :replace "      - name: Strict byte compilation\n        run: make byte-compile\n"
-          (+ "      - name: Strict byte compilation\n"
-             "        if: \"!cancelled() && steps.test-suite.outcome != 'skipped'\"\n"
-             "        run: make byte-compile\n"
-             "      - name: Preserve compatibility test evidence\n"
-             "        if: always()\n"
-             "        uses: " (get compatibility-artifact-action :repository) "@" (get compatibility-artifact-action :revision)
-             " # " (get compatibility-artifact-action :label) "\n"
-             "        with:\n"
-             "          name: compatibility-${{ matrix.name }}-${{ github.sha }}\n"
-             "          path: .eliscript-cache/test-results/\n"
-             "          if-no-files-found: warn\n")))
-        (setq text (js-call text
-          :replace (new globalThis.RegExp
-            "      - name: (Run test file shard \\$\\{\\{ matrix\\.shard \\}\\}/3(?: \\(performance reacceptance deferred\\))?)\\n        id: test-suite\\n        run: bun run test\\n")
-          (+ "      - name: Build the prepared stage3\n"
-             "        run: make bootstrap-release\n"
-             "      - name: Prepare the release package\n"
-             "        run: make prepare-release-package\n"
-             "      - name: $1\n"
-             "        id: test-suite\n"
-             "        env:\n"
-             "          ELISCRIPT_PREPARED_STAGE3: \"1\"\n"
-             "        run: bun run test\n")))
-        ;; Capacity deferral is an existing explicit release mode. Its normal
-        ;; functional heap must be selected too; one flag alone remains strict.
-        (if (= (get matrix :performanceAcceptance) "deferred")
-          (let ((functional (js-call text :replace "      ELISCRIPT_DEFER_PERFORMANCE_ACCEPTANCE: \"1\"\n"
-            "      ELISCRIPT_DEFER_PERFORMANCE_ACCEPTANCE: \"1\"\n      ELISCRIPT_SEQUENCE_FUNCTIONAL_RUNTIME_PROFILE: \"small\"\n")))
-            ;; One native AVL case takes14 minutes locally, before its wire
-            ;; share and other files. Do not repeat a provably undersized CI
-            ;; job. This changes scheduling only; strict tests keep 90 minutes.
-            (js-call functional :replace "timeout-minutes: 30"
-              "timeout-minutes: 240"))
-          (js-call text :replace "timeout-minutes: 30"
-            "timeout-minutes: 90")))))
+    (let* ((validated (validateCompatibilityMatrix matrix))
+           (deferred (= (get matrix :performanceAcceptance) "deferred"))
+           (timeout-minutes (if deferred 240 90))
+           (shard-suffix (if deferred " (performance reacceptance deferred)" ""))
+           (deferred-env (if deferred
+                           (str "      ELISCRIPT_DEFER_PERFORMANCE_ACCEPTANCE: \"1\"\n"
+                                "      ELISCRIPT_SEQUENCE_FUNCTIONAL_RUNTIME_PROFILE: \"small\"\n")
+                           ""))
+           (artifact-ref (str (get compatibility-artifact-action :repository) "@"
+                              (get compatibility-artifact-action :revision) " # "
+                              (get compatibility-artifact-action :label))))
+      (+ "# Generated by tools/ci/render-workflow.mjs from contracts/compatibility-matrix.json.\n"
+         "# Run `bun tools/ci/render-workflow.mjs --write` after changing the contract.\n"
+         "name: Compatibility\n\n"
+         "on:\n"
+         "  workflow_dispatch:\n\n"
+         "permissions:\n"
+         "  contents: read\n\n"
+         "concurrency:\n"
+         "  group: compatibility-${{ github.workflow }}-${{ github.ref }}\n"
+         "  cancel-in-progress: true\n\n"
+         "jobs:\n"
+         "  test:\n"
+         "    name: ${{ matrix.name }}\n"
+         "    runs-on: ${{ matrix.os }}\n"
+         "    timeout-minutes: " timeout-minutes "\n"
+         "    env:\n"
+         "      EMACS: elisp\n"
+         "      BUN_TEST_RUNNER: tools/testing/file-workers.mjs --shard-index ${{ matrix.shard }} --shard-count " COMPATIBILITY_FILE_SHARDS "\n"
+         deferred-env
+         "    strategy:\n"
+         "      fail-fast: false\n"
+         "      matrix:\n"
+         "        include:\n"
+         (headless-job-rows (get validated :systems) COMPATIBILITY_FILE_SHARDS) "\n"
+         "    steps:\n"
+         (renderElispToolchainSteps matrix)
+         "      - name: Install locked dependencies\n"
+         "        run: bun install --frozen-lockfile\n"
+         "      - name: Install Chromium\n"
+         "        run: bun node_modules/playwright-core/cli.js install --with-deps chromium\n"
+         "      - name: Build the prepared stage3\n"
+         "        run: make bootstrap-release\n"
+         "      - name: Prepare the release package\n"
+         "        run: make prepare-release-package\n"
+         "      - name: Run test file shard ${{ matrix.shard }}/" COMPATIBILITY_FILE_SHARDS shard-suffix "\n"
+         "        id: test-suite\n"
+         "        env:\n"
+         "          ELISCRIPT_PREPARED_STAGE3: \"1\"\n"
+         "          ELISCRIPT_SKIP_EDITOR_TESTS: \"1\"\n"
+         "        run: make test-core && make test-pre-bootstrap-originals\n"
+         "      - name: Strict byte compilation\n"
+         "        if: \"!cancelled() && steps.test-suite.outcome != 'skipped'\"\n"
+         "        run: make byte-compile\n"
+         "      - name: Preserve compatibility test evidence\n"
+         "        if: always()\n"
+         "        uses: " artifact-ref "\n"
+         "        with:\n"
+         "          name: compatibility-${{ matrix.name }}-${{ github.sha }}\n"
+         "          path: .eliscript-cache/test-results/\n"
+         "          if-no-files-found: warn\n"
+         "  editor-org:\n"
+         "    name: ${{ matrix.name }}\n"
+         "    runs-on: ${{ matrix.os }}\n"
+         "    timeout-minutes: " timeout-minutes "\n"
+         (if deferred (+ "    env:\n" deferred-env) "")
+         "    strategy:\n"
+         "      fail-fast: false\n"
+         "      matrix:\n"
+         "        include:\n"
+         (editor-org-job-rows validated) "\n"
+         "    steps:\n"
+         (renderToolchainSteps matrix)
+         "      - name: Install locked dependencies\n"
+         "        run: bun install --frozen-lockfile\n"
+         "      - name: Install Chromium\n"
+         "        run: bun node_modules/playwright-core/cli.js install --with-deps chromium\n"
+         "      - name: Build the prepared stage3\n"
+         "        run: make bootstrap-release\n"
+         "      - name: Prepare the release package\n"
+         "        run: make prepare-release-package\n"
+         "      - name: Run Emacs mode ERT suite\n"
+         "        id: editor-suite\n"
+         "        run: make test-editor\n"
+         "      - name: Run application and Org suite\n"
+         "        id: application-suite\n"
+         "        if: \"!cancelled() && steps.editor-suite.outcome != 'skipped'\"\n"
+         "        env:\n"
+         "          ELISCRIPT_PREPARED_STAGE3: \"1\"\n"
+         "        run: make test-applications\n"
+         "      - name: Strict byte compilation (Org editor layer)\n"
+         "        if: \"!cancelled() && steps.editor-suite.outcome != 'skipped'\"\n"
+         "        run: make byte-compile-org\n"
+         "      - name: Preserve editor and Org test evidence\n"
+         "        if: always()\n"
+         "        uses: " artifact-ref "\n"
+         "        with:\n"
+         "          name: compatibility-${{ matrix.name }}-${{ github.sha }}\n"
+         "          path: .eliscript-cache/test-results/\n"
+         "          if-no-files-found: warn\n")))
   (defasync checkCompatibilityWorkflow (&rest supplied)
     (let* ((options (if (= (js-length supplied) 0) (js-object) (aref supplied 0)))
            (directory (get options :root root))
            (matrix (if (nullish? (get options :matrix)) (await (read-matrix directory)) (get options :matrix)))
            (validated (validateCompatibilityMatrix matrix))
            (actual (if (nullish? (get options :workflowText))
-             (await (readFile (resolve directory (get validated :workflow)) "utf8")) (get options :workflowText))))
+                     (await (readFile (resolve directory (get validated :workflow)) "utf8")) (get options :workflowText))))
       (unless (= actual (renderWorkflow matrix))
         (throw (new CompatibilityMatrixError (js-array
           (str (get validated :workflow) " differs from the compatibility matrix; run the renderer with --write")))))
@@ -120,5 +260,5 @@
   (when (= (resolve (or (aref (get globalThis.process :argv) 1) ".")) (resolve root "tools/ci/render-workflow.mjs"))
     (js-call (main (js-call (get globalThis.process :argv) :slice 2)) :catch (lambda (error)
       (console/error (get error :message)) (put globalThis.process :exitCode 1))))
-  (export COMPATIBILITY_FILE_SHARDS CompatibilityMatrixError validateCompatibilityMatrix renderToolchainSteps
-    renderWorkflow checkCompatibilityWorkflow humanCompatibilityReport))
+  (export COMPATIBILITY_FILE_SHARDS ELISP_VERSION CompatibilityMatrixError validateCompatibilityMatrix
+    renderToolchainSteps renderElispToolchainSteps renderWorkflow checkCompatibilityWorkflow humanCompatibilityReport))
