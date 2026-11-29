@@ -12,7 +12,7 @@
      "1+" "1-" "eq" "equal" "null" "nil?" "undefined?" "nullish?"
      "int32" "uint32" "imul32" "bit-and" "bit-or" "bit-xor" "bit-not"
      "bit-shift-left" "bit-shift-right" "unsigned-bit-shift-right"
-     "value-type" "host-identity-token" "string-code-unit-at" "string-from-code-unit"
+     "value-type" "host-identity-token" "module-file" "module-dir" "string-code-unit-at" "string-from-code-unit"
      "string-to-number" "string-to-bigint" "number-float64-words"
      "list" "vector" "hash-map" "hash-set" "queue" "js-array" "car"
      "cdr" "cons" "js-cons" "nth" "js-nth" "aref" "length" "js-length" "__eliscript_array_build" "__eliscript_array_copy_assoc"
@@ -910,6 +910,9 @@
             ((not (and operator (js-call special-operator-set :has operator)))
              (cond
                ((and operator (js-call builtin-operator-set :has operator))
+                (when (and (or (= operator "module-file") (= operator "module-dir"))
+                           (/= (get args :length) 0))
+                  (analyzer-fail context form-span (str operator " expects 0 arguments")))
                 (analyze-non-tail-sequence args scope context))
                ((and operator (js-call top-level-operator-set :has operator))
                 (analyzer-fail
@@ -1580,6 +1583,11 @@
   (defconst lint-transient-finalizers
     (new globalThis.Set (js-array "persistent!" "persistentBang")))
 
+  (defconst lint-js-interop-operators
+    (new globalThis.Set
+      (js-array "js-call" "js-array" "js-object" "js-length" "js-nth"
+        "js-cons" "js-get" "js-put" "js-new" "js-expr" "js*")))
+
   (defun lint-ignored-name-p (name)
     (and (= (funcall typeof-value name) "string")
          (js-call name :startsWith "_")))
@@ -1592,6 +1600,8 @@
       (cond
         ((= raw "off") "off")
         ((= raw "error") "error")
+        ((= raw "warning") "warning")
+        ((= code "ELI-L0010") "off")
         (t "warning"))))
 
   (defun lint-emit (state code span message)
@@ -1992,6 +2002,9 @@
            (op (and (symbol-node-p op-node) (node-name op-node)))
            (args (js-call items :slice 1))
            (form-span (or (node-span form) (get state :currentSpan))))
+      (when (and op (js-call lint-js-interop-operators :has op))
+        (lint-emit state "ELI-L0010" form-span
+          (str "unscoped JavaScript interop form: " op)))
       (cond
         ((or (= op "lambda") (= op "fn") (= op "async"))
          (when (> (get args :length) 0)
@@ -2211,7 +2224,13 @@
                               (node-name (js-nth 0 items))))
                      (args (js-call items :slice 1)))
                 (cond
-                  ((or (= op "import") (= op "import-portable")) nil)
+                  ((or (= op "import") (= op "import-portable"))
+                   (let ((spec (and (> (get args :length) 0)
+                                    (string-node-p (js-nth 0 args))
+                                    (node-value (js-nth 0 args)))))
+                     (when (and spec (js-call spec :startsWith "node:"))
+                       (lint-emit state "ELI-L0010" (get state :currentSpan)
+                         (str "unscoped Node built-in import: " spec)))))
                   ((or (= op "defvar") (= op "defconst"))
                    (when (> (get args :length) 1)
                      (lint-expression (js-nth 1 args) scope nil state)))

@@ -4054,6 +4054,28 @@
           "contains": "eliscript-build tree-shakes pure barrels and stdlib/core imports identically in Seed and Self-hosted"
         }
       ]
+    },
+    {
+      "id": "toolchain.pure-lisp-script-platform",
+      "title": "Pure-Lisp CLI script platform, scripting stdlib prelude, module location intrinsics, unified runner, and JS-interop lint guard",
+      "status": "stable",
+      "spec": "0191",
+      "contracts": [
+        "Provides native CLI platform modules (path, fs, process, exec, crypto, cli) plus stdlib/bytes, stdlib/bigint, stdlib/json additions, and pure-barrel stdlib/script",
+        "Lowers 0-arg (module-file)/(module-dir), provides isolated bin/eliscript-run execution, and enforces ELI-L0010 (--no-js-interop) identically in Seed and Self-hosted compilers"
+      ],
+      "evidence": [
+        {
+          "kind": "bun-test",
+          "file": "tests/pure-lisp-script-platform.test.mjs",
+          "contains": "pure-Lisp script platform modules enforce Lisp data boundaries and bounded runtime semantics"
+        },
+        {
+          "kind": "bun-test",
+          "file": "tests/script-runner-and-lint.test.mjs",
+          "contains": "eliscript-run and ELI-L0010 (--no-js-interop) provide clean execution and Seed/Self-hosted parity"
+        }
+      ]
     }
   ]
 }

@@ -16,7 +16,7 @@
   '(not + * - / % mod = /= not= < <= > >= 1+ 1-
     int32 uint32 imul32 bit-and bit-or bit-xor bit-not
     bit-shift-left bit-shift-right unsigned-bit-shift-right
-    value-type host-identity-token string-code-unit-at string-from-code-unit
+    value-type host-identity-token module-file module-dir string-code-unit-at string-from-code-unit
     string-to-number string-to-bigint number-float64-words
     eq equal null nil? undefined? nullish?
     car cdr cons js-cons nth js-nth aref length js-length __eliscript_array_build __eliscript_array_copy_assoc

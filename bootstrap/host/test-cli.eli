@@ -173,6 +173,8 @@
                 (cond
                   ((or (= spec "eliscript/core") (= spec "eliscript/dist/stdlib/core.mjs"))
                     (js-call queue :push (resolve stdlibDir "core.eli")))
+                  ((or (= spec "eliscript/script") (= spec "eliscript/dist/stdlib/script.mjs"))
+                    (js-call queue :push (resolve stdlibDir "script.eli")))
                   ((js-call spec :includes "stdlib/")
                     (let* ((idx (js-call spec :indexOf "stdlib/"))
                            (sub (js-call spec :slice (+ idx 7)))

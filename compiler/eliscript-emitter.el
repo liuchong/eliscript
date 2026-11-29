@@ -272,7 +272,7 @@ call any function. Return the decision of each recorded access in order."
               (fixed (memq operator '(if when unless progn do while recur and or not
                 + * - / % mod = /= not= < <= > >= 1+ 1- eq equal null nil? undefined? nullish?
                 int32 uint32 imul32 bit-and bit-or bit-xor bit-not bit-shift-left bit-shift-right unsigned-bit-shift-right
-                value-type host-identity-token string-code-unit-at string-from-code-unit string-to-number string-to-bigint number-float64-words
+                value-type host-identity-token module-file module-dir string-code-unit-at string-from-code-unit string-to-number string-to-bigint number-float64-words
                 list vector hash-map hash-set queue js-array car cdr cons js-cons nth js-nth aref length js-length __eliscript_array_build __eliscript_array_copy_assoc
                 new print str object-keys object-has? object-assoc __eliscript_arity_error funcall apply get put js-call await throw))))
          (list :children
@@ -358,7 +358,7 @@ call any function. Return the decision of each recorded access in order."
           (if (memq operator '(if when unless progn do while recur and or not
                 + * - / % mod = /= not= < <= > >= 1+ 1- eq equal null nil? undefined? nullish?
                 int32 uint32 imul32 bit-and bit-or bit-xor bit-not bit-shift-left bit-shift-right unsigned-bit-shift-right
-                value-type host-identity-token string-code-unit-at string-from-code-unit string-to-number string-to-bigint number-float64-words
+                value-type host-identity-token module-file module-dir string-code-unit-at string-from-code-unit string-to-number string-to-bigint number-float64-words
                 list vector hash-map hash-set queue js-array car cdr cons js-cons nth js-nth aref length js-length __eliscript_array_build __eliscript_array_copy_assoc
                 new print str object-keys object-has? object-assoc __eliscript_arity_error funcall apply get put js-call await throw))
               operator (eliscript-emitter--tdz-ground-expression operator scope))
@@ -674,7 +674,7 @@ With PARALLEL, every initializer must be independent of every new binding."
                              not + * - / % mod = /= not= < <= > >= 1+ 1-
                              int32 uint32 imul32 bit-and bit-or bit-xor bit-not
                              bit-shift-left bit-shift-right unsigned-bit-shift-right
-                             value-type host-identity-token string-code-unit-at
+                             value-type host-identity-token module-file module-dir string-code-unit-at
                              string-from-code-unit string-to-number string-to-bigint
                              number-float64-words eq equal null nil? undefined? nullish?
                              car cdr cons js-cons nth js-nth aref length js-length __eliscript_array_build __eliscript_array_copy_assoc
@@ -2348,6 +2348,12 @@ results are never boolean. Use an explicit stack for deep conditional trees."
         "host-identity-token" arguments 1 1)
        (format "__eliscript_host_identity_token(%s)"
                (eliscript-emitter-emit-expression (car arguments))))
+      ('module-file
+       (eliscript-emitter--require-arity "module-file" arguments 0 0)
+       "((u) => { if (!u.startsWith(\"file://\")) return u; const p = decodeURIComponent(new URL(u).pathname); return /^\\/[A-Za-z]:\\//.test(p) ? p.slice(1).replace(/\\//g, \"\\\\\") : p; })(import.meta.url)")
+      ('module-dir
+       (eliscript-emitter--require-arity "module-dir" arguments 0 0)
+       "((u) => { if (!u.startsWith(\"file://\")) { const i = u.lastIndexOf(\"/\"); return i >= 0 ? u.slice(0, i) : u; } let p = decodeURIComponent(new URL(u).pathname); if (/^\\/[A-Za-z]:\\//.test(p)) { p = p.slice(1).replace(/\\//g, \"\\\\\"); const i = p.lastIndexOf(\"\\\\\"); return i > 2 ? p.slice(0, i) : p.slice(0, 3); } const i = p.lastIndexOf(\"/\"); return i > 0 ? p.slice(0, i) : \"/\"; })(import.meta.url)")
       ('string-code-unit-at
        (eliscript-emitter--require-arity
         "string-code-unit-at" arguments 2 2)

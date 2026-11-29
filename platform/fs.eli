@@ -1,0 +1,256 @@
+(module platform.fs
+  (import "node:fs" :as fs)
+  (import "node:path" dirname join basename)
+  (import "../runtime/core/collection.mjs" :as Collection)
+  (import "../runtime/core/identifier.mjs" isKeyword keyword qualifiedIdentifierName)
+  (import "../runtime/core/map.mjs" PersistentHashMap)
+  (import "../runtime/core/vector.mjs" PersistentVector)
+
+  (defconst DEFAULT_MAX_BYTES 67108864)
+  (defconst text-encoder (new globalThis/TextEncoder))
+
+  (defun truthy? (v)
+    (not (or (nil? v) (undefined? v) (eq v false))))
+
+  (defun ensure-path (value label)
+    (unless (and (= (value-type value) "string") (> (js-length value) 0))
+      (throw (new globalThis/TypeError (str label " must be a non-empty path string"))))
+    value)
+
+  (defun normalize-options (args)
+    (let ((out (js-object))
+          (len (js-length args)))
+      (cond
+        ((= len 0) out)
+        ((and (= len 1) (nil? (aref args 0))) out)
+        ((and (= len 1) (Collection/isMap (aref args 0)))
+         (Collection/reduceKV (aref args 0)
+           (lambda (acc k v)
+             (put acc (if (isKeyword k) (qualifiedIdentifierName k) (str k)) v)
+             acc)
+           out))
+        ((and (= len 1) (= (value-type (aref args 0)) "object"))
+         (Object/assign out (aref args 0)))
+        ((= (mod len 2) 0)
+         (let ((idx 0))
+           (while (< idx len)
+             (let ((k (aref args idx))
+                   (v (aref args (1+ idx))))
+               (unless (isKeyword k)
+                 (throw (new globalThis/TypeError "fs options must use keyword keys")))
+               (put out (qualifiedIdentifierName k) v))
+             (setq idx (+ idx 2))))
+         out)
+        (t
+         (throw (new globalThis/TypeError "fs expects an options map or keyword/value pairs"))))
+      out))
+
+  (defun stat-to-map (st)
+    (js-call PersistentHashMap :from
+      (js-array
+        (js-array (keyword "size") (get st :size))
+        (js-array (keyword "file?") (js-call st :isFile))
+        (js-array (keyword "dir?") (js-call st :isDirectory))
+        (js-array (keyword "symlink?") (js-call st :isSymbolicLink))
+        (js-array (keyword "mtime-ms") (get st :mtimeMs)))))
+
+  (defun stat (p)
+    (ensure-path p "stat path")
+    (stat-to-map (js-call fs :statSync p)))
+
+  (defun lstat (p)
+    (ensure-path p "lstat path")
+    (stat-to-map (js-call fs :lstatSync p)))
+
+  (defun exists? (p)
+    (ensure-path p "exists? path")
+    (js-call fs :existsSync p))
+
+  (defun file? (p)
+    (ensure-path p "file? path")
+    (try
+      (js-call (js-call fs :statSync p) :isFile)
+      (catch _err false)))
+
+  (defun dir? (p)
+    (ensure-path p "dir? path")
+    (try
+      (js-call (js-call fs :statSync p) :isDirectory)
+      (catch _err false)))
+
+  (defun symlink? (p)
+    (ensure-path p "symlink? path")
+    (try
+      (js-call (js-call fs :lstatSync p) :isSymbolicLink)
+      (catch _err false)))
+
+  (defun realpath (p)
+    (ensure-path p "realpath path")
+    (js-call fs :realpathSync p))
+
+  (defun read-bounded-bytes (p max-bytes)
+    (let ((st (js-call fs :statSync p)))
+      (unless (js-call st :isFile)
+        (throw (new globalThis/Error (str "not a regular file: " p))))
+      (when (and (not (nil? max-bytes)) (> (get st :size) max-bytes))
+        (throw (new globalThis/RangeError (str "file exceeds max-bytes (" (get st :size) " > " max-bytes "): " p))))
+      (let ((raw (js-call fs :readFileSync p)))
+        (when (and (not (nil? max-bytes)) (> (get raw :byteLength) max-bytes))
+          (throw (new globalThis/RangeError (str "file exceeds max-bytes (" (get raw :byteLength) " > " max-bytes "): " p))))
+        (new globalThis/Uint8Array (get raw :buffer) (get raw :byteOffset) (get raw :byteLength)))))
+
+  (defun resolve-max-bytes (opts)
+    (if (Object/hasOwn opts "max-bytes")
+        (let ((v (get opts "max-bytes")))
+          (cond
+            ((nil? v) nil)
+            ((and (Number/isSafeInteger v) (> v 0)) v)
+            (t (throw (new globalThis/TypeError ":max-bytes must be a positive integer or nil")))))
+      DEFAULT_MAX_BYTES))
+
+  (defun read-bytes (p &rest opt-args)
+    (ensure-path p "read-bytes path")
+    (let* ((opts (normalize-options opt-args))
+           (max-bytes (resolve-max-bytes opts)))
+      (read-bounded-bytes p max-bytes)))
+
+  (defun read-text (p &rest opt-args)
+    (ensure-path p "read-text path")
+    (let* ((opts (normalize-options opt-args))
+           (max-bytes (resolve-max-bytes opts))
+           (fatal (truthy? (get opts "fatal-utf8")))
+           (ignore-bom (truthy? (get opts "ignore-bom")))
+           (bytes (read-bounded-bytes p max-bytes))
+           (decoder (new globalThis/TextDecoder "utf-8" (js-object :fatal fatal :ignoreBOM ignore-bom))))
+      (js-call decoder :decode bytes)))
+
+  (defun write-bytes (p data &rest _opt-args)
+    (ensure-path p "write-bytes path")
+    (unless (js* "data instanceof globalThis.Uint8Array")
+      (throw (new globalThis/TypeError "write-bytes expects a Uint8Array")))
+    (js-call fs :writeFileSync p data)
+    nil)
+
+  (defun write-text (p content &rest _opt-args)
+    (ensure-path p "write-text path")
+    (unless (= (value-type content) "string")
+      (throw (new globalThis/TypeError "write-text expects string content")))
+    (js-call fs :writeFileSync p content "utf8")
+    nil)
+
+  (defun append-text (p content)
+    (ensure-path p "append-text path")
+    (unless (= (value-type content) "string")
+      (throw (new globalThis/TypeError "append-text expects string content")))
+    (js-call fs :appendFileSync p content "utf8")
+    nil)
+
+  (defun write-text-atomic (p content &rest opt-args)
+    (ensure-path p "write-text-atomic path")
+    (unless (= (value-type content) "string")
+      (throw (new globalThis/TypeError "write-text-atomic expects string content")))
+    (let* ((opts (normalize-options opt-args))
+           (mode (get opts "mode"))
+           (parent (dirname p))
+           (base (basename p))
+           (rand (js-call (js-call (Math/random) :toString 36) :slice 2))
+           (tmp (join parent (str "." base ".tmp." (get globalThis/process :pid) "." rand)))
+           (bytes (js-call text-encoder :encode content))
+           (fd nil))
+      (try
+        (setq fd (js-call fs :openSync tmp "wx" (if (Number/isSafeInteger mode) mode 420)))
+        (let ((written 0)
+              (total (get bytes :byteLength)))
+          (while (< written total)
+            (setq written (+ written (js-call fs :writeSync fd bytes written (- total written))))))
+        (js-call fs :fsyncSync fd)
+        (js-call fs :closeSync fd)
+        (setq fd nil)
+        (js-call fs :renameSync tmp p)
+        nil
+        (catch error
+          (when (not (nil? fd))
+            (try (js-call fs :closeSync fd) (catch _e nil)))
+          (try (js-call fs :rmSync tmp (js-object :force t)) (catch _e nil))
+          (throw error)))))
+
+  (defun mkdir (p &rest opt-args)
+    (ensure-path p "mkdir path")
+    (let* ((opts (normalize-options opt-args))
+           (recursive (truthy? (get opts "recursive"))))
+      (js-call fs :mkdirSync p (js-object :recursive recursive))
+      nil))
+
+  (defun mkdtemp (prefix)
+    (ensure-path prefix "mkdtemp prefix")
+    (js-call fs :mkdtempSync prefix))
+
+  (defun rm (p &rest opt-args)
+    (ensure-path p "rm path")
+    (let* ((opts (normalize-options opt-args))
+           (recursive (truthy? (get opts "recursive")))
+           (force (truthy? (get opts "force"))))
+      (js-call fs :rmSync p (js-object :recursive recursive :force force))
+      nil))
+
+  (defun read-dir (p &rest opt-args)
+    (ensure-path p "read-dir path")
+    (let* ((opts (normalize-options opt-args))
+           (with-types (truthy? (get opts "with-types")))
+           (suffix (get opts "suffix"))
+           (entries (js-call (js-call fs :readdirSync p (js-object :withFileTypes t))
+                      :sort (lambda (a b)
+                              (let ((na (get a :name))
+                                    (nb (get b :name)))
+                                (if (< na nb) -1 (if (> na nb) 1 0))))))
+           (out (js-array))
+           (idx 0))
+      (while (< idx (js-length entries))
+        (let* ((entry (aref entries idx))
+               (name (get entry :name)))
+          (when (or (not (= (value-type suffix) "string"))
+                    (js-call name :endsWith suffix))
+            (js-call out :push
+              (if with-types
+                  (js-call PersistentHashMap :from
+                    (js-array
+                      (js-array (keyword "name") name)
+                      (js-array (keyword "file?") (js-call entry :isFile))
+                      (js-array (keyword "dir?") (js-call entry :isDirectory))
+                      (js-array (keyword "symlink?") (js-call entry :isSymbolicLink))))
+                name))))
+        (setq idx (1+ idx)))
+      (js-call PersistentVector :from out)))
+
+  (defun copy-file (src dst)
+    (ensure-path src "copy-file src")
+    (ensure-path dst "copy-file dst")
+    (js-call fs :copyFileSync src dst)
+    nil)
+
+  (defun rename (src dst)
+    (ensure-path src "rename src")
+    (ensure-path dst "rename dst")
+    (js-call fs :renameSync src dst)
+    nil)
+
+  (export
+    append-text
+    copy-file
+    dir?
+    exists?
+    file?
+    lstat
+    mkdir
+    mkdtemp
+    read-bytes
+    read-dir
+    read-text
+    realpath
+    rename
+    rm
+    stat
+    symlink?
+    write-bytes
+    write-text
+    write-text-atomic))

@@ -288,7 +288,9 @@
               (progn
                 (js-call ids :push (get package :id))
                 (validate-spec specs (get package :spec) (get package :id) errors)
-                (unless (or (= (get package :host) "browser") (= (get package :host) "worker"))
+                (unless (or (= (get package :host) "browser")
+                            (= (get package :host) "worker")
+                            (= (get package :host) "cli"))
                   (js-call errors :push (str (get package :id) " has invalid platform host " (JSON/stringify (get package :host)))))
                 (let ((spec (js-call specs :get (get package :spec))))
                   (when (and spec (not (= (get package :stability) (get spec :status))))

@@ -1,0 +1,52 @@
+(module platform.crypto
+  (import "node:crypto" createHash randomBytes randomUUID)
+  (import "node:fs" closeSync openSync readSync)
+
+  (defun ensure-digest-input (data label)
+    (unless (or (= (value-type data) "string")
+                (js* "data instanceof globalThis.Uint8Array"))
+      (throw (new globalThis/TypeError (str label " expects a string or Uint8Array"))))
+    data)
+
+  (defun sha256-hex (data)
+    (ensure-digest-input data "sha256-hex")
+    (js-call (js-call (createHash "sha256") :update data) :digest "hex"))
+
+  (defun sha512-hex (data)
+    (ensure-digest-input data "sha512-hex")
+    (js-call (js-call (createHash "sha512") :update data) :digest "hex"))
+
+  (defun sha256-file (path)
+    (unless (and (= (value-type path) "string") (> (js-length path) 0))
+      (throw (new globalThis/TypeError "sha256-file expects a non-empty path string")))
+    (let ((hasher (createHash "sha256"))
+          (chunk (new globalThis/Uint8Array 65536))
+          (fd nil))
+      (try
+        (setq fd (openSync path "r"))
+        (let ((done false))
+          (while (not done)
+            (let ((n (readSync fd chunk 0 65536 nil)))
+              (if (= n 0)
+                  (setq done t)
+                (js-call hasher :update (js-call chunk :subarray 0 n))))))
+        (js-call hasher :digest "hex")
+        (finally
+          (when (not (nil? fd))
+            (try (closeSync fd) (catch _e nil)))))))
+
+  (defun random-uuid ()
+    (randomUUID))
+
+  (defun random-bytes (n)
+    (unless (and (Number/isSafeInteger n) (>= n 0))
+      (throw (new globalThis/RangeError "random-bytes expects a non-negative integer")))
+    (let ((buf (randomBytes n)))
+      (new globalThis/Uint8Array (get buf :buffer) (get buf :byteOffset) (get buf :byteLength))))
+
+  (export
+    random-bytes
+    random-uuid
+    sha256-file
+    sha256-hex
+    sha512-hex))

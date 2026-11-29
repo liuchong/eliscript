@@ -1,0 +1,270 @@
+(module bootstrap.host.run-cli
+  (import "node:child_process" spawnSync)
+  (import "node:fs" existsSync lstatSync mkdirSync mkdtempSync readdirSync realpathSync rmSync statSync symlinkSync)
+  (import "node:os" tmpdir)
+  (import "node:path" basename dirname join resolve)
+  (import "node:url" fileURLToPath)
+  (import "./bun.mjs" diagnosticFromError renderDiagnostic requestedDiagnosticFormat)
+  (import "./project.mjs" buildProject)
+
+  (defconst hostDirectory (dirname (fileURLToPath (js* "import.meta.url"))))
+  (defconst packageRoot (realpathSync (resolve hostDirectory "../..")))
+
+  (defconst usage
+    (str "Usage: eliscript-run [OPTIONS] ENTRY [-- ARGS...]\n\n"
+         "Options:\n"
+         "  --root DIR              Contain local source imports below DIR\n"
+         "  --runtime bun|node      Select JavaScript runtime for execution\n"
+         "  --compile-only DIR      Compile ENTRY into empty DIR and print entry .mjs path\n"
+         "  --no-tree-shake         Disable pure-barrel export tree-shaking\n"
+         "  --diagnostic-format human|json\n"
+         "                          Select human-readable or JSON failures\n"
+         "  -h, --help              Show this help\n"))
+
+  (defun runnerError (message &optional filename)
+    (let ((error (new globalThis.Error message))
+          (diag (js-object
+                  :format "eliscript-diagnostic"
+                  :code "ELI-R0001"
+                  :severity "error"
+                  :phase "run"
+                  :message message)))
+      (when (and filename (not (undefined? filename)))
+        (put diag :location (js-object :file filename)))
+      (put error :eliscriptDiagnostic diag)
+      (throw error)))
+
+  (defun parseArguments (arguments_)
+    (let ((tokens (Array/from arguments_))
+          (root undefined)
+          (runtime undefined)
+          (compileOnly undefined)
+          (treeShake t)
+          (diagnosticFormat "human")
+          (entry undefined)
+          (scriptArgs (js-array))
+          (stopOptions false)
+          (seenSeparator false)
+          (helpResult nil))
+      (while (and (nil? helpResult) (> (js-length tokens) 0))
+        (let ((tok (js-call tokens :shift)))
+          (cond
+            ((not (undefined? entry))
+             (if (and (not seenSeparator) (= (js-length scriptArgs) 0) (= tok "--"))
+                 (setq seenSeparator t)
+               (js-call scriptArgs :push tok)))
+            (stopOptions
+             (setq entry tok))
+            ((= tok "--")
+             (setq stopOptions t)
+             (setq seenSeparator t))
+            ((or (= tok "-h") (= tok "--help"))
+             (setq helpResult (js-object :help t)))
+            ((= tok "--root")
+             (when (= (js-length tokens) 0)
+               (runnerError (str tok " requires a directory")))
+             (setq root (js-call tokens :shift)))
+            ((= tok "--runtime")
+             (when (= (js-length tokens) 0)
+               (runnerError (str tok " requires bun or node")))
+             (setq runtime (js-call tokens :shift))
+             (unless (or (= runtime "bun") (= runtime "node"))
+               (runnerError (str "unsupported runtime: " runtime))))
+            ((= tok "--compile-only")
+             (when (= (js-length tokens) 0)
+               (runnerError (str tok " requires an empty directory")))
+             (setq compileOnly (js-call tokens :shift)))
+            ((= tok "--no-tree-shake")
+             (setq treeShake false))
+            ((= tok "--diagnostic-format")
+             (when (= (js-length tokens) 0)
+               (runnerError (str tok " requires human or json")))
+             (setq diagnosticFormat (js-call tokens :shift))
+             (unless (or (= diagnosticFormat "human") (= diagnosticFormat "json"))
+               (runnerError (str "unsupported diagnostic format: " diagnosticFormat))))
+            ((js-call tok :startsWith "-")
+             (runnerError (str "unknown option: " tok)))
+            (t
+             (setq entry tok)))))
+      (if helpResult
+          helpResult
+        (progn
+          (when (undefined? entry)
+            (runnerError "missing entry .eli file"))
+          (js-object
+            :entry entry
+            :root root
+            :runtime runtime
+            :compileOnly compileOnly
+            :treeShake treeShake
+            :diagnosticFormat diagnosticFormat
+            :scriptArgs scriptArgs)))))
+
+  (defun discoverRoot (entryAbs explicitRoot)
+    (if (not (undefined? explicitRoot))
+        (let ((resolved (resolve explicitRoot)))
+          (unless (and (existsSync resolved) (js-call (statSync resolved) :isDirectory))
+            (runnerError "project root is not a directory" resolved))
+          (realpathSync resolved))
+      (let ((cursor (realpathSync (dirname entryAbs)))
+            (found nil))
+        (while (and (nil? found) cursor)
+          (if (or (existsSync (join cursor "eliscript.json"))
+                  (existsSync (join cursor "package.json"))
+                  (existsSync (join cursor ".git")))
+              (setq found cursor)
+            (let ((parent (dirname cursor)))
+              (if (= parent cursor)
+                  (setq cursor nil)
+                (setq cursor parent)))))
+        (if found found (realpathSync (dirname entryAbs))))))
+
+  (defun packageResolvableFrom (startDir)
+    (let ((cursor (resolve startDir))
+          (found false))
+      (while (and (not found) cursor)
+        (let ((candidate (join cursor "node_modules" "eliscript" "package.json")))
+          (if (existsSync candidate)
+              (setq found t)
+            (let ((parent (dirname cursor)))
+              (if (= parent cursor)
+                  (setq cursor nil)
+                (setq cursor parent))))))
+      found))
+
+  (defun ensurePackageLink (outDir)
+    (unless (packageResolvableFrom outDir)
+      (let* ((nmDir (join outDir "node_modules"))
+             (linkPath (join nmDir "eliscript")))
+        (mkdirSync nmDir (js-object :recursive t))
+        (try
+          (lstatSync linkPath)
+          (catch _err
+            (symlinkSync packageRoot linkPath "dir"))))))
+
+  (defun resolveRuntimeExecutable (explicitRuntime)
+    (let* ((envRt (get (get globalThis.process :env) :ELISCRIPT_JS_RUNTIME))
+           (chosen (cond
+                     ((not (undefined? explicitRuntime)) explicitRuntime)
+                     ((and (not (nullish? envRt)) (> (js-length envRt) 0))
+                      (let ((base (basename envRt)))
+                        (cond
+                          ((js-call base :includes "node") "node")
+                          ((js-call base :includes "bun") "bun")
+                          (t envRt))))
+                     ((not (undefined? globalThis.Bun)) "bun")
+                     (t "node"))))
+      (cond
+        ((= chosen "bun")
+         (if (not (undefined? globalThis.Bun))
+             (js-object :kind "bun" :bin (get globalThis.process :execPath))
+           (js-object :kind "bun" :bin "bun")))
+        ((= chosen "node")
+         (if (undefined? globalThis.Bun)
+             (js-object :kind "node" :bin (get globalThis.process :execPath))
+           (js-object :kind "node" :bin "node")))
+        (t
+         (js-object :kind "custom" :bin chosen)))))
+
+  (defun validateEmptyCompileDir (dirPath)
+    (let ((resolved (resolve dirPath)))
+      (unless (existsSync resolved)
+        (runnerError (str "--compile-only directory does not exist: " resolved) resolved))
+      (unless (js-call (statSync resolved) :isDirectory)
+        (runnerError (str "--compile-only path is not a directory: " resolved) resolved))
+      (let ((existing (readdirSync resolved)))
+        (when (> (js-length existing) 0)
+          (runnerError (str "--compile-only directory must be empty: " resolved) resolved)))
+      (realpathSync resolved)))
+
+  (defasync execute (&optional args-input)
+    (let* ((args (if (nullish? args-input)
+                     (js-call (get globalThis.process :argv) :slice 2)
+                   args-input))
+           (parsed (parseArguments args)))
+      (if (get parsed :help)
+          (js-object :help t)
+        (let* ((entryResolved (resolve (get parsed :entry))))
+          (unless (and (existsSync entryResolved) (js-call (statSync entryResolved) :isFile))
+            (runnerError (str "entry file does not exist: " entryResolved) entryResolved))
+          (let* ((entryAbs (realpathSync entryResolved))
+                 (rootDir (discoverRoot entryAbs (get parsed :root)))
+                 (compileOnly (get parsed :compileOnly)))
+            (if (not (undefined? compileOnly))
+                (let* ((outDir (validateEmptyCompileDir compileOnly))
+                       (result (await (buildProject
+                                        (js-object
+                                          :entries (js-array entryAbs)
+                                          :root rootDir
+                                          :outDir outDir
+                                          :useCache false
+                                          :treeShake (get parsed :treeShake)))))
+                       (entryOut (aref (get result :entryOutputs) 0)))
+                  (ensurePackageLink outDir)
+                  (js-object :help false :compileOnly t :entryOutput entryOut :exitCode 0))
+              (let ((tempDir (realpathSync (mkdtempSync (join (tmpdir) "eliscript-run-")))))
+                (let* ((cleaned false)
+                      (cleanup (lambda ()
+                                 (unless cleaned
+                                   (setq cleaned t)
+                                   (try (rmSync tempDir (js-object :recursive t :force t)) (catch _e nil)))))
+                      (sigint-handler nil)
+                      (sigterm-handler nil))
+                  (setq sigint-handler (lambda () (funcall cleanup) (js-call globalThis.process :exit 130)))
+                  (setq sigterm-handler (lambda () (funcall cleanup) (js-call globalThis.process :exit 143)))
+                  (js-call globalThis.process :on "SIGINT" sigint-handler)
+                  (js-call globalThis.process :on "SIGTERM" sigterm-handler)
+                  (try
+                    (let* ((result (await (buildProject
+                                            (js-object
+                                              :entries (js-array entryAbs)
+                                              :root rootDir
+                                              :outDir tempDir
+                                              :useCache false
+                                              :treeShake (get parsed :treeShake)))))
+                           (entryOut (aref (get result :entryOutputs) 0))
+                           (_linked (ensurePackageLink tempDir))
+                           (rt (resolveRuntimeExecutable (get parsed :runtime)))
+                           (spawnArgs (if (= (get rt :kind) "bun")
+                                          (js-array (str "-" "-no-install") entryOut)
+                                        (js-array entryOut)))
+                           (allArgs (js-call spawnArgs :concat (get parsed :scriptArgs)))
+                           (child (spawnSync (get rt :bin) allArgs
+                                    (js-object :stdio "inherit" :env (get globalThis.process :env)))))
+                      (when (get child :error)
+                        (throw (get child :error)))
+                      (let ((code (if (nullish? (get child :status))
+                                      (if (get child :signal) 1 0)
+                                    (get child :status))))
+                        (js-object :help false :compileOnly false :entryOutput entryOut :exitCode code)))
+                    (finally
+                      (js-call globalThis.process :off "SIGINT" sigint-handler)
+                      (js-call globalThis.process :off "SIGTERM" sigterm-handler)
+                      (funcall cleanup)))))))))))
+
+  (defasync main (&optional args-input)
+    (let* ((args (if (nullish? args-input)
+                     (js-call (get globalThis.process :argv) :slice 2)
+                   args-input))
+           (execution (await (execute args))))
+      (cond
+        ((get execution :help)
+         (js-call (get globalThis.process :stdout) :write usage))
+        ((get execution :compileOnly)
+         (js-call (get globalThis.process :stdout) :write (str (get execution :entryOutput) "\n")))
+        (t
+         (put globalThis.process :exitCode (get execution :exitCode))))))
+
+  (let ((entry (aref (get globalThis.process :argv) 1)))
+    (when (and (not (undefined? entry))
+               (= (resolve entry) (fileURLToPath (js* "import.meta.url"))))
+      (let ((outputFormat (requestedDiagnosticFormat (js-call (get globalThis.process :argv) :slice 2))))
+        (js-call (main) :catch
+          (lambda (error)
+            (let ((diagnostic (diagnosticFromError error)))
+              (if (= outputFormat "json")
+                  (console/error (JSON/stringify diagnostic))
+                (console/error (str "eliscript-run: " (renderDiagnostic diagnostic))))
+              (put globalThis.process :exitCode 1)))))))
+
+  (export execute main parseArguments))

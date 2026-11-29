@@ -1,0 +1,204 @@
+(module eliscript.bigint
+  (import "../runtime/core/collection.mjs" :as Collection)
+  (import "../runtime/core/identifier.mjs" isKeyword qualifiedIdentifierName)
+
+  (defconst ZERO (globalThis/BigInt 0))
+  (defconst MIN_SAFE (globalThis/BigInt -9007199254740991))
+  (defconst MAX_SAFE (globalThis/BigInt 9007199254740991))
+
+  (defun bigint? (value)
+    (= (value-type value) "bigint"))
+
+  (defun to-bigint (value)
+    (cond
+      ((bigint? value) value)
+      ((Number/isSafeInteger value) (globalThis/BigInt value))
+      ((= (value-type value) "string")
+       (let ((trimmed (js-call value :trim)))
+         (when (= (js-length trimmed) 0)
+           (throw (new globalThis/SyntaxError "Cannot convert empty string to a BigInt")))
+         (globalThis/BigInt trimmed)))
+      (t
+       (throw (new globalThis/TypeError (str "cannot convert value to BigInt: " value))))))
+
+  (defun bigint (value)
+    (to-bigint value))
+
+  (defun bi+ (&rest args)
+    (let ((acc ZERO)
+          (idx 0)
+          (len (js-length args)))
+      (while (< idx len)
+        (let ((item (to-bigint (aref args idx))))
+          (setq acc (js-call (js* "(a, b) => a + b") :call nil acc item)))
+        (setq idx (1+ idx)))
+      acc))
+
+  (defun bi- (first &rest rest)
+    (let ((a (to-bigint first)))
+      (if (= (js-length rest) 0)
+          (funcall (js* "(x) => -x") a)
+        (let ((acc a)
+              (idx 0)
+              (len (js-length rest)))
+          (while (< idx len)
+            (let ((item (to-bigint (aref rest idx))))
+              (setq acc (funcall (js* "(x, y) => x - y") acc item)))
+            (setq idx (1+ idx)))
+          acc))))
+
+  (defun bi* (&rest args)
+    (let ((acc (globalThis/BigInt 1))
+          (idx 0)
+          (len (js-length args)))
+      (while (< idx len)
+        (let ((item (to-bigint (aref args idx))))
+          (setq acc (funcall (js* "(x, y) => x * y") acc item)))
+        (setq idx (1+ idx)))
+      acc))
+
+  (defun bi-div (left right)
+    (let ((a (to-bigint left))
+          (b (to-bigint right)))
+      (when (funcall (js* "(x, z) => x === z") b ZERO)
+        (throw (new globalThis/RangeError "BigInt division by zero")))
+      (funcall (js* "(x, y) => x / y") a b)))
+
+  (defun bi% (left right)
+    (let ((a (to-bigint left))
+          (b (to-bigint right)))
+      (when (funcall (js* "(x, z) => x === z") b ZERO)
+        (throw (new globalThis/RangeError "BigInt remainder by zero")))
+      (funcall (js* "(x, y) => x % y") a b)))
+
+  (defun bi-and (left right)
+    (funcall (js* "(x, y) => x & y") (to-bigint left) (to-bigint right)))
+
+  (defun bi-or (left right)
+    (funcall (js* "(x, y) => x | y") (to-bigint left) (to-bigint right)))
+
+  (defun bi-xor (left right)
+    (funcall (js* "(x, y) => x ^ y") (to-bigint left) (to-bigint right)))
+
+  (defun bi-not (value)
+    (funcall (js* "(x) => ~x") (to-bigint value)))
+
+  (defun bi-shl (value shift)
+    (let ((s (to-bigint shift)))
+      (when (funcall (js* "(x, z) => x < z") s ZERO)
+        (throw (new globalThis/RangeError "shift count must be non-negative")))
+      (funcall (js* "(x, y) => x << y") (to-bigint value) s)))
+
+  (defun bi-shr (value shift)
+    (let ((s (to-bigint shift)))
+      (when (funcall (js* "(x, z) => x < z") s ZERO)
+        (throw (new globalThis/RangeError "shift count must be non-negative")))
+      (funcall (js* "(x, y) => x >> y") (to-bigint value) s)))
+
+  (defun bi= (left right)
+    (funcall (js* "(x, y) => x === y") (to-bigint left) (to-bigint right)))
+
+  (defun bi< (left right)
+    (funcall (js* "(x, y) => x < y") (to-bigint left) (to-bigint right)))
+
+  (defun bi<= (left right)
+    (funcall (js* "(x, y) => x <= y") (to-bigint left) (to-bigint right)))
+
+  (defun bi> (left right)
+    (funcall (js* "(x, y) => x > y") (to-bigint left) (to-bigint right)))
+
+  (defun bi>= (left right)
+    (funcall (js* "(x, y) => x >= y") (to-bigint left) (to-bigint right)))
+
+  (defun bi->string (value &optional radix)
+    (let ((b (to-bigint value)))
+      (if (or (nil? radix) (undefined? radix))
+          (js-call b :toString)
+        (js-call b :toString radix))))
+
+  (defun normalize-hex-opts (args)
+    (let ((out (js-object))
+          (len (js-length args)))
+      (cond
+        ((= len 0) out)
+        ((and (= len 1) (nil? (aref args 0))) out)
+        ((and (= len 1) (Collection/isMap (aref args 0)))
+         (Collection/reduceKV (aref args 0)
+           (lambda (acc k v)
+             (put acc (if (isKeyword k) (qualifiedIdentifierName k) (str k)) v)
+             acc)
+           out))
+        ((and (= len 1) (= (value-type (aref args 0)) "object"))
+         (Object/assign out (aref args 0)))
+        ((= (mod len 2) 0)
+         (let ((idx 0))
+           (while (< idx len)
+             (let ((k (aref args idx))
+                   (v (aref args (1+ idx))))
+               (unless (isKeyword k)
+                 (throw (new globalThis/TypeError "options must use keyword keys")))
+               (put out (qualifiedIdentifierName k) v))
+             (setq idx (+ idx 2))))
+         out)
+        (t
+         (throw (new globalThis/TypeError "expected an options map or keyword/value pairs"))))
+      out))
+
+  (defun bi->hex (value &rest opt-args)
+    (let* ((b (to-bigint value))
+           (opts (normalize-hex-opts opt-args))
+           (prefix (get opts "prefix"))
+           (width (get opts "width"))
+           (neg (funcall (js* "(x, z) => x < z") b ZERO))
+           (mag (if neg (funcall (js* "(x) => -x") b) b))
+           (raw (js-call mag :toString 16))
+           (padded (if (and (Number/isSafeInteger width) (> width (js-length raw)))
+                       (js-call raw :padStart width "0")
+                     raw))
+           (pref (cond
+                   ((eq prefix t) "0x")
+                   ((= (value-type prefix) "string") prefix)
+                   (t ""))))
+      (str (if neg "-" "") pref padded)))
+
+  (defun bi->number (value)
+    (let ((b (to-bigint value)))
+      (when (or (funcall (js* "(x, lo) => x < lo") b MIN_SAFE)
+                (funcall (js* "(x, hi) => x > hi") b MAX_SAFE))
+        (throw (new globalThis/RangeError "BigInt value exceeds JavaScript safe integer range")))
+      (globalThis/Number b)))
+
+  (defun bi-u32 (value)
+    (js-call globalThis/BigInt :asUintN 32 (to-bigint value)))
+
+  (defun bi-u64 (value)
+    (js-call globalThis/BigInt :asUintN 64 (to-bigint value)))
+
+  (defun bi-i64 (value)
+    (js-call globalThis/BigInt :asIntN 64 (to-bigint value)))
+
+  (export
+    bi%
+    bi*
+    bi+
+    bi-
+    bi->hex
+    bi->number
+    bi->string
+    bi-and
+    bi-div
+    bi-i64
+    bi-not
+    bi-or
+    bi-shl
+    bi-shr
+    bi-u32
+    bi-u64
+    bi-xor
+    bi<
+    bi<=
+    bi=
+    bi>
+    bi>=
+    bigint
+    bigint?))

@@ -11,6 +11,7 @@
   (defconst hostDirectory (dirname (fileURLToPath (js* "import.meta.url"))))
   (defconst sha256-pattern (new globalThis.RegExp "^[0-9a-f]{64}$" "u"))
   (defvar cachedCoreBarrelExportMap undefined)
+  (defvar cachedScriptBarrelExportMap undefined)
 
   (defun host-typeof (value)
     (js* "typeof value"))
@@ -607,6 +608,18 @@
             (catch _err nil)))))
     cachedCoreBarrelExportMap)
 
+  (defun loadScriptBarrelExportMap (compiler)
+    (when (undefined? cachedScriptBarrelExportMap)
+      (let ((scriptPath (resolve hostDirectory "../../stdlib/script.eli")))
+        (setq cachedScriptBarrelExportMap
+          (try
+            (let* ((scriptText (readFileSync scriptPath "utf8"))
+                   (scriptProgram (js-call compiler :compile_ir_string scriptText scriptPath))
+                   (analyzed (js-call compiler :analyze_pure_barrel scriptProgram)))
+              (if analyzed analyzed nil))
+            (catch _err nil)))))
+    cachedScriptBarrelExportMap)
+
   (defun mergeDemand (requests source incoming)
     (let ((existing (js-call requests :get source)))
       (cond
@@ -656,6 +669,7 @@
                 (js-call (projectImports program source root false) :map
                   (lambda (imp) (get imp :dependency))))))))
       (let* ((coreExportMap (loadCoreBarrelExportMap compiler))
+             (scriptExportMap (loadScriptBarrelExportMap compiler))
              (requests (new globalThis.Map))
              (pending (new globalThis.Set))
              (compiledRaw (new globalThis.Map))
@@ -712,10 +726,14 @@
                                                      (js-call compiler :rewrite_package_barrel_imports
                                                        parsedProgram "eliscript/core" coreExportMap "eliscript/")
                                                      parsedProgram))
-                                    (barrelMap (js-call compiler :analyze_pure_barrel coreRewritten))
+                                    (scriptRewritten (if scriptExportMap
+                                                       (js-call compiler :rewrite_package_barrel_imports
+                                                         coreRewritten "eliscript/script" scriptExportMap "eliscript/")
+                                                       coreRewritten))
+                                    (barrelMap (js-call compiler :analyze_pure_barrel scriptRewritten))
                                     (info (js-object
                                             :sourceText sourceText
-                                            :rawProgram coreRewritten
+                                            :rawProgram scriptRewritten
                                             :barrelMap barrelMap)))
                                (js-call sourceCache :set source sourceText)
                                (js-call compiledRaw :set source info)
@@ -760,11 +778,15 @@
                                                       (js-call compiler :rewrite_package_barrel_imports
                                                         dProg "eliscript/core" coreExportMap "eliscript/")
                                                       dProg))
-                                        (dBarrel (js-call compiler :analyze_pure_barrel dRewritten)))
+                                        (dScriptRewritten (if scriptExportMap
+                                                            (js-call compiler :rewrite_package_barrel_imports
+                                                              dRewritten "eliscript/script" scriptExportMap "eliscript/")
+                                                            dRewritten))
+                                        (dBarrel (js-call compiler :analyze_pure_barrel dScriptRewritten)))
                                    (when dBarrel
                                      (js-call sourceCache :set dep dText)
                                      (js-call compiledRaw :set dep
-                                       (js-object :sourceText dText :rawProgram dRewritten :barrelMap dBarrel))
+                                       (js-object :sourceText dText :rawProgram dScriptRewritten :barrelMap dBarrel))
                                      (js-call forceCompile :add dep)
                                      (js-call pending :add dep)))
                                  (let ((dRaw (js-call compiledRaw :get dep)))

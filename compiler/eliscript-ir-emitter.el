@@ -1676,6 +1676,12 @@ Only IR nodes are cached; list tails remain ordinary sibling continuations."
        (eliscript-ir-emitter--require-arity node 1 1)
        (format "__eliscript_host_identity_token(%s)"
                (eliscript-ir-emitter-emit-expression (car nodes))))
+      ('module-file
+       (eliscript-ir-emitter--require-arity node 0 0)
+       "((u) => { if (!u.startsWith(\"file://\")) return u; const p = decodeURIComponent(new URL(u).pathname); return /^\\/[A-Za-z]:\\//.test(p) ? p.slice(1).replace(/\\//g, \"\\\\\") : p; })(import.meta.url)")
+      ('module-dir
+       (eliscript-ir-emitter--require-arity node 0 0)
+       "((u) => { if (!u.startsWith(\"file://\")) { const i = u.lastIndexOf(\"/\"); return i >= 0 ? u.slice(0, i) : u; } let p = decodeURIComponent(new URL(u).pathname); if (/^\\/[A-Za-z]:\\//.test(p)) { p = p.slice(1).replace(/\\//g, \"\\\\\"); const i = p.lastIndexOf(\"\\\\\"); return i > 2 ? p.slice(0, i) : p.slice(0, 3); } const i = p.lastIndexOf(\"/\"); return i > 0 ? p.slice(0, i) : \"/\"; })(import.meta.url)")
       ('string-code-unit-at
        (eliscript-ir-emitter--require-arity node 2 2)
        (format "(%s).charCodeAt(%s)"

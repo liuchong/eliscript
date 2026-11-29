@@ -1,0 +1,209 @@
+(module eliscript.bytes
+  (import "../runtime/core/collection.mjs" :as Collection)
+  (import "../runtime/core/identifier.mjs" isKeyword qualifiedIdentifierName)
+  (import "../runtime/core/vector.mjs" PersistentVector)
+
+  (defconst text-encoder (new globalThis/TextEncoder))
+  (defconst hex-pattern (new globalThis/RegExp "^[0-9a-fA-F]*$" "u"))
+  (defconst option-missing (js-object))
+
+  (defun bytes? (value)
+    (js-call globalThis/ArrayBuffer :isView value))
+
+  (defun normalize-key (k)
+    (if (isKeyword k) (qualifiedIdentifierName k) (str k)))
+
+  (defun normalize-options (args)
+    (let ((out (js-object))
+          (count-args (js-length args)))
+      (cond
+        ((= count-args 0) out)
+        ((and (= count-args 1) (nil? (aref args 0))) out)
+        ((and (= count-args 1) (Collection/isMap (aref args 0)))
+         (Collection/reduceKV (aref args 0)
+           (lambda (acc k v)
+             (put acc (normalize-key k) v)
+             acc)
+           out))
+        ((and (= count-args 1) (= (value-type (aref args 0)) "object"))
+         (Object/assign out (aref args 0)))
+        ((= (mod count-args 2) 0)
+         (let ((idx 0))
+           (while (< idx count-args)
+             (let ((k (aref args idx))
+                   (v (aref args (1+ idx))))
+               (unless (isKeyword k)
+                 (throw (new globalThis/TypeError "options must use keyword keys")))
+               (put out (normalize-key k) v))
+             (setq idx (+ idx 2))))
+         out)
+        (t
+         (throw (new globalThis/TypeError "expected an options map or even keyword/value pairs"))))
+      out))
+
+  (defun ensure-bytes (value label)
+    (unless (js* "value instanceof globalThis.Uint8Array")
+      (throw (new globalThis/TypeError (str label " must be a Uint8Array"))))
+    value)
+
+  (defun ensure-byte-int (value)
+    (unless (and (Number/isSafeInteger value) (>= value 0) (<= value 255))
+      (throw (new globalThis/RangeError (str "byte value out of range 0..255: " value))))
+    value)
+
+  (defun seq->js-array (value)
+    (cond
+      ((globalThis/Array.isArray value) value)
+      ((Collection/isSeqable value)
+       (let ((out (js-array)))
+         (Collection/reduce value (lambda (acc item) (js-call acc :push item) acc) out)
+         out))
+      (t
+       (throw (new globalThis/TypeError "expected a sequence of byte integers")))))
+
+  (defun array->bytes (values)
+    (if (js* "values instanceof globalThis.Uint8Array")
+        (new globalThis/Uint8Array values)
+      (let* ((items (seq->js-array values))
+             (len (js-length items))
+             (buf (new globalThis/Uint8Array len))
+             (idx 0))
+        (while (< idx len)
+          (put buf idx (ensure-byte-int (aref items idx)))
+          (setq idx (1+ idx)))
+        buf)))
+
+  (defun make-bytes (spec)
+    (cond
+      ((Number/isSafeInteger spec)
+       (when (< spec 0)
+         (throw (new globalThis/RangeError "make-bytes length must be non-negative")))
+       (new globalThis/Uint8Array spec))
+      ((js* "spec instanceof globalThis.Uint8Array")
+       (new globalThis/Uint8Array spec))
+      ((or (globalThis/Array.isArray spec) (Collection/isSeqable spec))
+       (array->bytes spec))
+      (t
+       (throw (new globalThis/TypeError "make-bytes expects a non-negative integer, Uint8Array, or sequence")))))
+
+  (defun utf8-encode (text)
+    (unless (= (value-type text) "string")
+      (throw (new globalThis/TypeError "utf8-encode expects a string")))
+    (js-call text-encoder :encode text))
+
+  (defun utf8-decode (data &rest opt-args)
+    (ensure-bytes data "utf8-decode")
+    (let* ((opts (normalize-options opt-args))
+           (fatal (not (or (nil? (get opts "fatal")) (eq (get opts "fatal") false) (undefined? (get opts "fatal")))))
+           (ignore-bom (not (or (nil? (get opts "ignore-bom")) (eq (get opts "ignore-bom") false) (undefined? (get opts "ignore-bom")))))
+           (decoder (new globalThis/TextDecoder "utf-8" (js-object :fatal fatal :ignoreBOM ignore-bom))))
+      (js-call decoder :decode data)))
+
+  (defun bytes-length (data)
+    (ensure-bytes data "bytes-length")
+    (get data :length))
+
+  (defun bytes-get (data index)
+    (ensure-bytes data "bytes-get")
+    (unless (and (Number/isSafeInteger index) (>= index 0) (< index (get data :length)))
+      (throw (new globalThis/RangeError (str "bytes index out of bounds: " index))))
+    (aref data index))
+
+  (defun bytes-slice (data start &optional end)
+    (ensure-bytes data "bytes-slice")
+    (unless (Number/isSafeInteger start)
+      (throw (new globalThis/TypeError "bytes-slice start must be an integer")))
+    (if (or (nil? end) (undefined? end))
+        (js-call data :slice start)
+      (progn
+        (unless (Number/isSafeInteger end)
+          (throw (new globalThis/TypeError "bytes-slice end must be an integer")))
+        (js-call data :slice start end))))
+
+  (defun bytes-concat (&rest parts)
+    (let ((items (if (and (= (js-length parts) 1)
+                          (not (js* "parts[0] instanceof globalThis.Uint8Array"))
+                          (or (globalThis/Array.isArray (aref parts 0))
+                              (Collection/isSeqable (aref parts 0))))
+                     (seq->js-array (aref parts 0))
+                   parts))
+          (total 0)
+          (idx 0))
+      (while (< idx (js-length items))
+        (let ((part (ensure-bytes (aref items idx) "bytes-concat")))
+          (setq total (+ total (get part :length))))
+        (setq idx (1+ idx)))
+      (let ((out (new globalThis/Uint8Array total))
+            (offset 0)
+            (pidx 0))
+        (while (< pidx (js-length items))
+          (let ((part (aref items pidx)))
+            (js-call out :set part offset)
+            (setq offset (+ offset (get part :length))))
+          (setq pidx (1+ pidx)))
+        out)))
+
+  (defun bytes-equal? (left right)
+    (ensure-bytes left "bytes-equal?")
+    (ensure-bytes right "bytes-equal?")
+    (let ((len (get left :length)))
+      (if (/= len (get right :length))
+          false
+        (let ((idx 0)
+              (same t))
+          (while (and same (< idx len))
+            (unless (= (aref left idx) (aref right idx))
+              (setq same false))
+            (setq idx (1+ idx)))
+          same))))
+
+  (defun bytes->hex (data)
+    (ensure-bytes data "bytes->hex")
+    (let ((parts (js-array))
+          (idx 0)
+          (len (get data :length)))
+      (while (< idx len)
+        (js-call parts :push
+          (js-call (js-call (aref data idx) :toString 16) :padStart 2 "0"))
+        (setq idx (1+ idx)))
+      (js-call parts :join "")))
+
+  (defun hex->bytes (text)
+    (unless (= (value-type text) "string")
+      (throw (new globalThis/TypeError "hex->bytes expects a string")))
+    (when (or (/= (mod (js-length text) 2) 0)
+              (not (js-call hex-pattern :test text)))
+      (throw (new globalThis/Error "hex->bytes expects an even-length hexadecimal string")))
+    (let* ((byte-len (/ (js-length text) 2))
+           (out (new globalThis/Uint8Array byte-len))
+           (idx 0))
+      (while (< idx byte-len)
+        (let ((slice-idx (* idx 2)))
+          (put out idx (globalThis/parseInt (js-call text :slice slice-idx (+ slice-idx 2)) 16)))
+        (setq idx (1+ idx)))
+      out))
+
+  (defun bytes->array (data)
+    (ensure-bytes data "bytes->array")
+    (let ((items (js-array))
+          (idx 0)
+          (len (get data :length)))
+      (while (< idx len)
+        (js-call items :push (aref data idx))
+        (setq idx (1+ idx)))
+      (js-call PersistentVector :from items)))
+
+  (export
+    array->bytes
+    bytes->array
+    bytes->hex
+    bytes-concat
+    bytes-equal?
+    bytes-get
+    bytes-length
+    bytes-slice
+    bytes?
+    hex->bytes
+    make-bytes
+    utf8-decode
+    utf8-encode))

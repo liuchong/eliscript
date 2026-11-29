@@ -461,8 +461,10 @@ endif
 		./tests/stdlib-schema.test.mjs ./tests/stdlib-async.test.mjs \
 		./tests/stdlib-test-devtools.test.mjs \
 		./tests/linter-parity.test.mjs \
+		./tests/pure-lisp-script-platform.test.mjs \
 		./tests/repl-introspection.test.mjs \
 		./tests/build-tree-shaking.test.mjs \
+		./tests/script-runner-and-lint.test.mjs \
 		./tests/core-syntax.test.mjs \
 		./tests/review-repairs.test.mjs
 	@set -- ./tests/compiler-session-protocol-selfhosted.test.mjs ./tests/compiler-matrix-selfhosted.test.mjs ./tests/managed-module-graph-selfhosted.test.mjs ./tests/compiler-corpus-managed-adapters-selfhosted.test.mjs \

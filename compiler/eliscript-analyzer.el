@@ -38,7 +38,7 @@
     + * - / % mod = /= not= < <= > >= 1+ 1-
     int32 uint32 imul32 bit-and bit-or bit-xor bit-not
     bit-shift-left bit-shift-right unsigned-bit-shift-right
-    value-type host-identity-token string-code-unit-at string-from-code-unit
+    value-type host-identity-token module-file module-dir string-code-unit-at string-from-code-unit
     string-to-number string-to-bigint number-float64-words
     eq equal null nil? undefined? nullish?
     list vector hash-map hash-set queue js-array car cdr cons js-cons nth js-nth aref
@@ -510,6 +510,9 @@ When ASYNCHRONOUS is non-nil, allow `await' in this function body."
        (unless (= (length arguments) 1)
          (eliscript-analyzer--fail "throw expects 1 argument"))
        (eliscript-analyzer--analyze-non-tail (car arguments) scope))
+      ((or 'module-file 'module-dir)
+       (unless (= (length arguments) 0)
+         (eliscript-analyzer--fail "%s expects 0 arguments" operator)))
       ('try (eliscript-analyzer--analyze-try arguments scope))
       ((or 'catch 'finally)
        (eliscript-analyzer--fail
@@ -833,6 +836,9 @@ When ASYNCHRONOUS is non-nil, allow `await' in this function body."
        (unless (= (length arguments) 1)
          (eliscript-analyzer--fail "throw expects 1 argument"))
        (eliscript-analyzer--enqueue-expression (car arguments) scope nil))
+      ((or 'module-file 'module-dir)
+       (unless (= (length arguments) 0)
+         (eliscript-analyzer--fail "%s expects 0 arguments" operator)))
       ('try (eliscript-analyzer--enqueue-try arguments scope))
       ((or 'catch 'finally)
        (eliscript-analyzer--fail "%s is only valid as a try clause" operator))
@@ -1119,8 +1125,12 @@ Return FORMS unchanged for the emitter."
 
 (defconst eliscript-analyzer--lint-rule-codes
   '("ELI-L0001" "ELI-L0002" "ELI-L0003" "ELI-L0004" "ELI-L0005"
-    "ELI-L0006" "ELI-L0007" "ELI-L0008" "ELI-L0009")
+    "ELI-L0006" "ELI-L0007" "ELI-L0008" "ELI-L0009" "ELI-L0010")
   "Static lint rule codes emitted by Seed and self-hosted analyzers.")
+
+(defconst eliscript-analyzer--lint-js-interop-operators
+  '(js-call js-array js-object js-length js-nth js-cons js-get js-put js-new js-expr js*)
+  "JavaScript interop operator names flagged by ELI-L0010.")
 
 (defconst eliscript-analyzer--lint-transient-constructors
   '(transient as-transient asTransient transient-vector transientVector
@@ -1180,6 +1190,8 @@ Return FORMS unchanged for the emitter."
     (cond
      ((or (equal raw "off") (eq raw 'off) (eq raw :off)) "off")
      ((or (equal raw "error") (eq raw 'error) (eq raw :error)) "error")
+     ((or (equal raw "warning") (eq raw 'warning) (eq raw :warning)) "warning")
+     ((equal code "ELI-L0010") "off")
      (t "warning"))))
 
 (defun eliscript-analyzer--lint-emit (state code span format-string &rest args)
@@ -1547,6 +1559,9 @@ Return FORMS unchanged for the emitter."
          (args (cdr items))
          (form-span (or (eliscript-form-span form)
                         (plist-get state :current-span))))
+    (when (and op (memq op eliscript-analyzer--lint-js-interop-operators))
+      (eliscript-analyzer--lint-emit
+       state "ELI-L0010" form-span "unscoped JavaScript interop form: %s" op))
     (pcase op
       ((or 'lambda 'fn 'async)
        (when args
@@ -1771,7 +1786,11 @@ Return a deterministically sorted list of `eliscript-diagnostic' structs."
           (let ((op (eliscript-form-value (car value)))
                 (args (cdr value)))
             (pcase op
-              ((or 'import 'import-portable) nil)
+              ((or 'import 'import-portable)
+               (let ((spec (and args (eliscript-form-value (car args)))))
+                 (when (and (stringp spec) (string-prefix-p "node:" spec))
+                   (eliscript-analyzer--lint-emit
+                    state "ELI-L0010" form-span "unscoped Node built-in import: %s" spec))))
               ((or 'defvar 'defconst)
                (when (cadr args)
                  (eliscript-analyzer--lint-expression (cadr args) scope nil state)))

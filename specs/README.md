@@ -549,6 +549,7 @@ defined by [0125](0125-generated-library-api-index.md).
 | 0179 | [Local Acceptance Compatibility Profile](0179-local-acceptance-compatibility-profile.md) | Stable | Implemented |
 | 0180 | [General Tail-Call Optimization](0180-general-tail-call-optimization.md) | Draft | Pending |
 | 0181 | [Markdown Wire Data and Self-describing HTTP RPC](0181-markdown-wire-and-http-rpc.md) | Accepted | Implemented |
+| 0191 | [Pure-Lisp CLI Script Platform, Standard Libraries, Unified Runner, and JS-Interop Lint Guard](0191-pure-lisp-script-platform-and-cli-runner.md) | Stable | Implemented |
 
 ## Adding a Specification
 

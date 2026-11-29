@@ -64,3 +64,8 @@ and `eliscript/runtime/lisp`), explicit tri-state sentinels (`js-false`,
 conversion with cycle detection, and revocable cross-engine handles
 (`eliscript-make-handle`, `eliscript-revoke-handle!`, `with-eliscript-handle`)
 preserve exact host distinctions across Emacs and JavaScript.
+
+For application and CLI automation scripts that should keep host interop confined
+to `platform/*` boundaries, `eliscript-check --no-js-interop` enables lint rule
+`ELI-L0010` (`unscoped-js-interop`), rejecting unscoped `js-*` / `js*` calls and
+direct `node:*` imports. See [0191](../specs/0191-pure-lisp-script-platform-and-cli-runner.md).

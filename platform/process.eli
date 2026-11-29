@@ -1,0 +1,99 @@
+(module platform.process
+  (import "../runtime/core/map.mjs" EMPTY_MAP PersistentHashMap)
+  (import "../runtime/core/vector.mjs" PersistentVector)
+
+  (defun argv ()
+    (js-call PersistentVector :from (js-call (get globalThis/process :argv) :slice 2)))
+
+  (defun raw-argv ()
+    (js-call PersistentVector :from (js-call (get globalThis/process :argv) :slice)))
+
+  (defun executable-path ()
+    (get globalThis/process :execPath))
+
+  (defun env ()
+    (let* ((raw (get globalThis/process :env))
+           (keys (Object/keys raw))
+           (entries (js-array))
+           (idx 0))
+      (while (< idx (js-length keys))
+        (let* ((k (aref keys idx))
+               (v (aref raw k)))
+          (when (= (value-type v) "string")
+            (js-call entries :push (js-array k v))))
+        (setq idx (1+ idx)))
+      (if (= (js-length entries) 0)
+          EMPTY_MAP
+        (js-call PersistentHashMap :from entries))))
+
+  (defun env-get (name &optional fallback)
+    (unless (and (= (value-type name) "string") (> (js-length name) 0))
+      (throw (new globalThis/TypeError "env-get expects a non-empty variable name string")))
+    (let ((val (aref (get globalThis/process :env) name)))
+      (if (= (value-type val) "string")
+          val
+        (if (undefined? fallback) nil fallback))))
+
+  (defun env-require (name)
+    (unless (and (= (value-type name) "string") (> (js-length name) 0))
+      (throw (new globalThis/TypeError "env-require expects a non-empty variable name string")))
+    (let ((val (aref (get globalThis/process :env) name)))
+      (if (= (value-type val) "string")
+          val
+        (throw (new globalThis/Error (str "missing required environment variable: " name))))))
+
+  (defun cwd ()
+    (js-call globalThis/process :cwd))
+
+  (defun platform ()
+    (get globalThis/process :platform))
+
+  (defun arch ()
+    (get globalThis/process :arch))
+
+  (defun pid ()
+    (get globalThis/process :pid))
+
+  (defun exit (&optional code)
+    (if (or (nil? code) (undefined? code))
+        (js-call globalThis/process :exit 0)
+      (progn
+        (unless (Number/isSafeInteger code)
+          (throw (new globalThis/TypeError "exit code must be a safe integer")))
+        (js-call globalThis/process :exit code))))
+
+  (defun set-exit-code (code)
+    (unless (Number/isSafeInteger code)
+      (throw (new globalThis/TypeError "exit code must be a safe integer")))
+    (put globalThis/process :exitCode code)
+    code)
+
+  (defun write-stdout (text)
+    (unless (= (value-type text) "string")
+      (throw (new globalThis/TypeError "write-stdout expects a string")))
+    (js-call (get globalThis/process :stdout) :write text))
+
+  (defun write-stderr (text)
+    (unless (= (value-type text) "string")
+      (throw (new globalThis/TypeError "write-stderr expects a string")))
+    (js-call (get globalThis/process :stderr) :write text))
+
+  (defun hrtime-ns ()
+    (js-call (get globalThis/process :hrtime) :bigint))
+
+  (export
+    arch
+    argv
+    cwd
+    env
+    env-get
+    env-require
+    executable-path
+    exit
+    hrtime-ns
+    pid
+    platform
+    raw-argv
+    set-exit-code
+    write-stderr
+    write-stdout))

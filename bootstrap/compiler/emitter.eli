@@ -2213,6 +2213,12 @@
          (fast-combine
            (js-array "__eliscript_host_identity_token("
             (emit-expression (js-nth 0 nodes)) ")")))
+        ((= name "module-file")
+         (require-node-arity node 0 0)
+         "((u) => { if (!u.startsWith(\"file://\")) return u; const p = decodeURIComponent(new URL(u).pathname); return /^\\/[A-Za-z]:\\//.test(p) ? p.slice(1).replace(/\\//g, \"\\\\\") : p; })(import.meta.url)")
+        ((= name "module-dir")
+         (require-node-arity node 0 0)
+         "((u) => { if (!u.startsWith(\"file://\")) { const i = u.lastIndexOf(\"/\"); return i >= 0 ? u.slice(0, i) : u; } let p = decodeURIComponent(new URL(u).pathname); if (/^\\/[A-Za-z]:\\//.test(p)) { p = p.slice(1).replace(/\\//g, \"\\\\\"); const i = p.lastIndexOf(\"\\\\\"); return i > 2 ? p.slice(0, i) : p.slice(0, 3); } const i = p.lastIndexOf(\"/\"); return i > 0 ? p.slice(0, i) : \"/\"; })(import.meta.url)")
         ((= name "string-code-unit-at")
          (require-node-arity node 2 2)
          (fast-combine

@@ -827,6 +827,18 @@ reject URL credentials and redirects and do not automatically retry POST.
 See [the wire contract](../specs/0181-markdown-wire-and-http-rpc.md) for the
 complete API and local verification scenarios.
 
+## Scripting Standard Libraries (`bytes`, `bigint`, `json`, `script`)
+
+For CLI tools and portable automation scripts:
+
+- `eliscript/bytes` (`stdlib/bytes.eli`): immutable/controlled `Uint8Array` helpers (`make-bytes`, `bytes?`, `bytes-length`, `bytes-get`, `bytes-slice`, `bytes-concat`, `bytes-equal?`, `utf8-encode`, `utf8-decode`, `bytes->hex`, `hex->bytes`, `bytes->array`, `array->bytes`).
+- `eliscript/bigint` (`stdlib/bigint.eli`): arbitrary-precision integer helpers (`bigint`, `bigint?`, `bi+`, `bi-`, `bi*`, `bi-div`, `bi%`, `bi-and`, `bi-or`, `bi-xor`, `bi-not`, `bi-shl`, `bi-shr`, `bi=`, `bi<`, `bi<=`, `bi>`, `bi>=`, `bi->string`, `bi->hex`, `bi->number`, `bi-u32`, `bi-u64`, `bi-i64`).
+- `eliscript/json` (`stdlib/json.eli`): preserves `parse-json` and `stringify-json` while adding ergonomic persistent helpers `json-parse`, `json-parse-result`, and `json-stringify` (`:key-fn`, `:pretty`, `:sort-keys`).
+- `eliscript/script` (`stdlib/script.eli`, backed by `stdlib/script-utils.eli`): pure tree-shakeable scripting prelude combining core collections, string/regex helpers, JSON, bytes, BigInt, Result helpers, and assertions (`insist`, `fail`, `count`, `entries`, `every`, `into`).
+
+See [0191](../specs/0191-pure-lisp-script-platform-and-cli-runner.md) for exact
+contracts.
+
 ## License
 
 All files in `stdlib/` (and materialized `dist/stdlib/` outputs) are governed

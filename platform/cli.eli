@@ -1,0 +1,242 @@
+(module platform.cli
+  (import "../dist/stdlib/result.mjs" err ok)
+  (import "../runtime/core/collection.mjs" :as Collection)
+  (import "../runtime/core/identifier.mjs" isKeyword keyword qualifiedIdentifierName)
+  (import "../runtime/core/map.mjs" EMPTY_MAP PersistentHashMap)
+  (import "../runtime/core/vector.mjs" PersistentVector)
+
+  (defconst missing (js-object))
+  (defconst int-pattern (new globalThis/RegExp "^[+-]?[0-9]+$" "u"))
+
+  (defun truthy? (v)
+    (not (or (nil? v) (undefined? v) (eq v false))))
+
+  (defun opt-get (m key &optional fallback)
+    (if (Collection/isMap m)
+        (let ((v1 (Collection/get m key missing)))
+          (if (not (eq v1 missing))
+              v1
+            (let ((skey (if (isKeyword key) (qualifiedIdentifierName key) (str key))))
+              (let ((v2 (Collection/get m skey missing)))
+                (if (not (eq v2 missing)) v2 fallback)))))
+      (if (and (not (nil? m)) (= (value-type m) "object"))
+          (let ((skey (if (isKeyword key) (qualifiedIdentifierName key) (str key))))
+            (if (Object/hasOwn m skey) (aref m skey) fallback))
+        fallback)))
+
+  (defun ok-result (value)
+    (ok value))
+
+  (defun err-result (code message)
+    (err
+      (js-call PersistentHashMap :from
+        (js-array
+          (js-array (keyword "code") code)
+          (js-array (keyword "message") message)))))
+
+  (defun normalize-option-defs (spec)
+    (let ((raw-opts (opt-get spec (keyword "options")))
+          (defs (js-array))
+          (by-long (new globalThis/Map))
+          (by-short (new globalThis/Map)))
+      (when (Collection/isMap raw-opts)
+        (Collection/reduceKV raw-opts
+          (lambda (_acc k def)
+            (let* ((opt-key (if (isKeyword k) k k))
+                   (long-name (if (isKeyword k) (qualifiedIdentifierName k) (str k)))
+                   (short-name (opt-get def (keyword "short")))
+                   (type-raw (opt-get def (keyword "type") (keyword "string")))
+                   (type-name (if (isKeyword type-raw) (qualifiedIdentifierName type-raw) (str type-raw)))
+                   (required (truthy? (opt-get def (keyword "required"))))
+                   (multiple (truthy? (opt-get def (keyword "multiple"))))
+                   (has-default (not (eq (opt-get def (keyword "default") missing) missing)))
+                   (default-val (opt-get def (keyword "default") nil))
+                   (help-text (opt-get def (keyword "help") ""))
+                   (entry (js-object
+                            :key opt-key
+                            :long long-name
+                            :short (if (= (value-type short-name) "string") short-name nil)
+                            :type type-name
+                            :required required
+                            :multiple multiple
+                            :hasDefault has-default
+                            :defaultVal default-val
+                            :help (if (= (value-type help-text) "string") help-text ""))))
+              (js-call defs :push entry)
+              (js-call by-long :set long-name entry)
+              (when (get entry :short)
+                (js-call by-short :set (get entry :short) entry)))
+            nil)
+          nil))
+      (js-object :defs defs :byLong by-long :byShort by-short)))
+
+  (defun parse-typed-value (def raw)
+    (let ((type-name (get def :type)))
+      (cond
+        ((= type-name "boolean")
+         (cond
+           ((or (= raw "true") (= raw "1") (eq raw t)) (js-object :ok t :value t))
+           ((or (= raw "false") (= raw "0") (eq raw false)) (js-object :ok t :value false))
+           (t (js-object :ok false :message (str "option --" (get def :long) " expects a boolean value")))))
+        ((= type-name "integer")
+         (if (not (js-call int-pattern :test raw))
+             (js-object :ok false :message (str "option --" (get def :long) " expects an integer, got: " raw))
+           (let ((n (globalThis/Number raw)))
+             (if (Number/isSafeInteger n)
+                 (js-object :ok t :value n)
+               (js-object :ok false :message (str "option --" (get def :long) " integer out of safe range: " raw))))))
+        (t
+         (js-object :ok t :value raw)))))
+
+  (defun set-parsed-value (values def val)
+    (let ((k (get def :key)))
+      (if (get def :multiple)
+          (let ((existing (js-call values :get k)))
+            (if existing
+                (js-call existing :push val)
+              (js-call values :set k (js-array val))))
+        (js-call values :set k val))))
+
+  (defun raw-argv->array (raw-argv)
+    (cond
+      ((or (nil? raw-argv) (undefined? raw-argv))
+       (js-call (get globalThis/process :argv) :slice 2))
+      ((globalThis/Array.isArray raw-argv) (js-call raw-argv :slice))
+      ((Collection/isSeqable raw-argv)
+       (let ((out (js-array)))
+         (Collection/reduce raw-argv (lambda (acc x) (js-call acc :push (str x)) acc) out)
+         out))
+      (t
+       (js-array))))
+
+  (defun cli-help-text (spec)
+    (let* ((usage (opt-get spec (keyword "usage") ""))
+           (norm (normalize-option-defs spec))
+           (defs (js-call (js-call (get norm :defs) :slice)
+                   :sort (lambda (a b) (if (< (get a :long) (get b :long)) -1 (if (> (get a :long) (get b :long)) 1 0)))))
+           (lines (js-array)))
+      (when (and (= (value-type usage) "string") (> (js-length usage) 0))
+        (js-call lines :push usage)
+        (js-call lines :push ""))
+      (js-call lines :push "Options:")
+      (let ((idx 0))
+        (while (< idx (js-length defs))
+          (let* ((d (aref defs idx))
+                 (short-part (if (get d :short) (str "-" (get d :short) ", ") "    "))
+                 (val-part (if (= (get d :type) "boolean") "" (str " <" (get d :type) ">")))
+                 (req-part (if (get d :required) " (required)" ""))
+                 (flag-col (js-call (str "  " short-part "--" (get d :long) val-part) :padEnd 28 " ")))
+            (js-call lines :push (str flag-col (get d :help) req-part)))
+          (setq idx (1+ idx))))
+      (js-call lines :push (str (js-call "  -h, --help" :padEnd 28 " ") "Show this help"))
+      (str (js-call lines :join "\n") "\n")))
+
+  (defun parse-cli-args (spec &optional raw-argv)
+    (let* ((allow-pos (let ((v (opt-get spec (keyword "allow-positionals?") missing)))
+                        (if (eq v missing) t (truthy? v))))
+           (norm (normalize-option-defs spec))
+           (defs (get norm :defs))
+           (by-long (get norm :byLong))
+           (by-short (get norm :byShort))
+           (tokens (raw-argv->array raw-argv))
+           (values (new globalThis/Map))
+           (positionals (js-array))
+           (help? false)
+           (stop-flags false)
+           (failure nil)
+           (idx 0))
+      (while (and (nil? failure) (< idx (js-length tokens)))
+        (let ((tok (aref tokens idx)))
+          (cond
+            (stop-flags
+             (if allow-pos
+                 (js-call positionals :push tok)
+               (setq failure (err-result "ELI-CLI-POSITIONAL" (str "unexpected positional argument: " tok)))))
+            ((= tok "--")
+             (setq stop-flags t))
+            ((or (= tok "--help") (= tok "-h"))
+             (setq help? t))
+            ((js-call tok :startsWith "--")
+             (let* ((body (js-call tok :slice 2))
+                    (eq-pos (js-call body :indexOf "="))
+                    (name (if (>= eq-pos 0) (js-call body :slice 0 eq-pos) body))
+                    (inline-val (if (>= eq-pos 0) (js-call body :slice (1+ eq-pos)) nil))
+                    (def (js-call by-long :get name)))
+               (if (not def)
+                   (setq failure (err-result "ELI-CLI-UNKNOWN" (str "unknown option: --" name)))
+                 (if (= (get def :type) "boolean")
+                     (if (nil? inline-val)
+                         (set-parsed-value values def t)
+                       (let ((parsed (parse-typed-value def inline-val)))
+                         (if (get parsed :ok)
+                             (set-parsed-value values def (get parsed :value))
+                           (setq failure (err-result "ELI-CLI-VALUE" (get parsed :message))))))
+                   (let ((raw-val (if (not (nil? inline-val))
+                                      inline-val
+                                    (if (< (1+ idx) (js-length tokens))
+                                        (progn
+                                          (setq idx (1+ idx))
+                                          (aref tokens idx))
+                                      nil))))
+                     (if (nil? raw-val)
+                         (setq failure (err-result "ELI-CLI-MISSING-VALUE" (str "option --" name " requires a value")))
+                       (let ((parsed (parse-typed-value def raw-val)))
+                         (if (get parsed :ok)
+                             (set-parsed-value values def (get parsed :value))
+                           (setq failure (err-result "ELI-CLI-VALUE" (get parsed :message)))))))))))
+            ((and (js-call tok :startsWith "-") (> (js-length tok) 1))
+             (let* ((short-name (js-call tok :slice 1))
+                    (def (js-call by-short :get short-name)))
+               (if (not def)
+                   (setq failure (err-result "ELI-CLI-UNKNOWN" (str "unknown option: -" short-name)))
+                 (if (= (get def :type) "boolean")
+                     (set-parsed-value values def t)
+                   (if (< (1+ idx) (js-length tokens))
+                       (let* ((raw-val (progn (setq idx (1+ idx)) (aref tokens idx)))
+                              (parsed (parse-typed-value def raw-val)))
+                         (if (get parsed :ok)
+                             (set-parsed-value values def (get parsed :value))
+                           (setq failure (err-result "ELI-CLI-VALUE" (get parsed :message)))))
+                     (setq failure (err-result "ELI-CLI-MISSING-VALUE" (str "option -" short-name " requires a value"))))))))
+            (t
+             (if allow-pos
+                 (js-call positionals :push tok)
+               (setq failure (err-result "ELI-CLI-POSITIONAL" (str "unexpected positional argument: " tok)))))))
+        (setq idx (1+ idx)))
+      (if failure
+          failure
+        (progn
+          ;; Fill defaults and check required options unless --help was passed
+          (let ((didx 0))
+            (while (and (nil? failure) (< didx (js-length defs)))
+              (let ((d (aref defs didx)))
+                (unless (js-call values :has (get d :key))
+                  (cond
+                    ((get d :hasDefault)
+                     (set-parsed-value values d (get d :defaultVal)))
+                    ((and (= (get d :type) "boolean") (not (get d :required)))
+                     (js-call values :set (get d :key) false))
+                    ((and (get d :required) (not help?))
+                     (setq failure (err-result "ELI-CLI-REQUIRED" (str "missing required option: --" (get d :long))))))))
+              (setq didx (1+ didx))))
+          (if failure
+              failure
+            (let ((out-entries (js-array)))
+              (js-call values :forEach
+                (lambda (v k)
+                  (let ((final-val (if (globalThis/Array.isArray v) (js-call PersistentVector :from v) v)))
+                    (js-call out-entries :push (js-array k final-val)))))
+              (let ((options-map (if (= (js-length out-entries) 0)
+                                     EMPTY_MAP
+                                   (js-call PersistentHashMap :from out-entries))))
+                (ok-result
+                  (js-call PersistentHashMap :from
+                    (js-array
+                      (js-array (keyword "ok") t)
+                      (js-array (keyword "options") options-map)
+                      (js-array (keyword "positionals") (js-call PersistentVector :from positionals))
+                      (js-array (keyword "help?") help?)))))))))))
+
+  (export
+    cli-help-text
+    parse-cli-args))

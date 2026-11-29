@@ -1,0 +1,159 @@
+(module eliscript.script-utils
+  (import "../runtime/core/collection.mjs" :as Collection)
+  (import "../runtime/core/identifier.mjs" isKeyword keyword)
+  (import "../runtime/core/map.mjs" EMPTY_MAP PersistentHashMap)
+  (import "../runtime/core/transducer.mjs" :as Transducer)
+  (import "../runtime/core/value.mjs" equalValues)
+  (import "../runtime/core/vector.mjs" EMPTY_VECTOR PersistentVector)
+  (import "./json.mjs" :as PortableJson)
+  (import "./persistent-map.mjs" persistent-map? persistent-map-to-entries)
+  (import "./persistent-vector.mjs" persistent-vector? persistent-vector-count persistent-vector-nth)
+  (import "./portable/identifier.mjs" :as PortableId)
+  (import "./result.mjs" err? ok result-payload)
+  (import "./seq.mjs" every?)
+  (import "./regex.mjs" re-find re-seq regex)
+
+  (defun count (coll)
+    (if (nil? coll) 0 (Collection/count coll)))
+
+  (defun every (pred coll)
+    (every? pred coll))
+
+  (defun entries (m)
+    (let ((out (js-array)))
+      (when (not (nil? m))
+        (Collection/reduceKV m
+          (lambda (acc k v)
+            (js-call acc :push (js-call PersistentVector :from (js-array k v)))
+            acc)
+          out))
+      (js-call PersistentVector :from out)))
+
+  (defun into (to from)
+    (if (nil? from)
+        to
+      (Transducer/into to from)))
+
+  (defun re-pattern (pattern &optional flags)
+    (if (or (nil? flags) (undefined? flags))
+        (regex pattern)
+      (regex pattern flags)))
+
+  (defun re-test (pattern text)
+    (not (nil? (re-find pattern text))))
+
+  (defun re-match (pattern text)
+    (re-find pattern text))
+
+  (defun re-match-all (pattern text)
+    (let ((seq-res (re-seq pattern text))
+          (out (js-array)))
+      (when (not (nil? seq-res))
+        (Collection/reduce seq-res
+          (lambda (acc item)
+            (js-call acc :push item)
+            acc)
+          out))
+      (js-call PersistentVector :from out)))
+
+  (defun fail (message &optional data)
+    (let ((err (new globalThis/Error (if (= (value-type message) "string") message (str message)))))
+      (when (and (not (nil? data)) (not (undefined? data)))
+        (put err :eliscriptData data))
+      (throw err)))
+
+  (defun insist (cond-val &optional message)
+    (when (or (nil? cond-val) (undefined? cond-val) (eq cond-val false))
+      (fail (if (or (nil? message) (undefined? message)) "assertion failed" message)))
+    cond-val)
+
+  (defun assert-eq (actual expected &optional message)
+    (unless (equalValues actual expected)
+      (fail (str (if (and (not (nil? message)) (not (undefined? message))) (str message ": ") "")
+                 "expected equal values, got " actual " vs " expected)))
+    t)
+
+  (defun assert-ne (actual unexpected &optional message)
+    (when (equalValues actual unexpected)
+      (fail (str (if (and (not (nil? message)) (not (undefined? message))) (str message ": ") "")
+                 "expected values to differ: " actual)))
+    t)
+
+  (defun assert-throws (thunk &optional message)
+    (let ((thrown nil)
+          (did-throw false))
+      (try
+        (funcall thunk)
+        (catch err
+          (setq did-throw t)
+          (setq thrown err)))
+      (unless did-throw
+        (fail (if (and (not (nil? message)) (not (undefined? message)))
+                  message
+                "expected thunk to throw")))
+      thrown))
+
+  (defun portable-json->runtime (value)
+    (cond
+      ((persistent-vector? value)
+       (let ((len (persistent-vector-count value))
+             (items (js-array))
+             (idx 0))
+         (if (= len 0)
+             EMPTY_VECTOR
+           (progn
+             (while (< idx len)
+               (js-call items :push (portable-json->runtime (persistent-vector-nth value idx)))
+               (setq idx (1+ idx)))
+             (js-call PersistentVector :from items)))))
+      ((persistent-map? value)
+       (let ((raw-entries (persistent-map-to-entries value))
+             (entries (js-array))
+             (idx 0))
+         (if (= (js-length raw-entries) 0)
+             EMPTY_MAP
+           (progn
+             (while (< idx (js-length raw-entries))
+               (let* ((pair (aref raw-entries idx))
+                      (raw-k (aref pair 0))
+                      (k (cond
+                           ((isKeyword raw-k) raw-k)
+                           ((PortableId/keyword? raw-k) (keyword (PortableId/qualified-name raw-k)))
+                           (t raw-k)))
+                      (v (portable-json->runtime (aref pair 1))))
+                 (js-call entries :push (js-array k v)))
+               (setq idx (1+ idx)))
+             (js-call PersistentHashMap :from entries)))))
+      ((PortableId/keyword? value)
+       (keyword (PortableId/qualified-name value)))
+      (t value)))
+
+  (defun json-parse-result (text &rest opt-args)
+    (let ((res (apply PortableJson/json_parse_result (js-cons text opt-args))))
+      (if (err? res)
+          res
+        (ok (portable-json->runtime (result-payload res))))))
+
+  (defun json-parse (text &rest opt-args)
+    (portable-json->runtime (apply PortableJson/json_parse (js-cons text opt-args))))
+
+  (defun json-stringify (value &rest opt-args)
+    (apply PortableJson/json_stringify (js-cons value opt-args)))
+
+  (export
+    assert-eq
+    assert-ne
+    assert-throws
+    count
+    entries
+    every
+    fail
+    insist
+    into
+    json-parse
+    json-parse-result
+    json-stringify
+    re-match
+    re-match-all
+    re-pattern
+    re-test))

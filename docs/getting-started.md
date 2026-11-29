@@ -210,6 +210,22 @@ evaluation uses the same compiler and source-mapped runtime boundary:
 eliscript-eval --eval '(+ 20 22)' --root "$PWD" --json
 ```
 
+### Direct Script Execution And Pure-Lisp Linting
+
+Run a standalone `.eli` entry file directly in an isolated temporary build:
+
+```sh
+eliscript-run examples/script-cli/main.eli -- --dir examples/script-cli
+```
+
+Inside modules, `(module-file)` and `(module-dir)` resolve the running module's
+canonical file path and directory without `node:*` imports. To enforce pure-Lisp
+scripts free of `js-*` / `js*` escapes and direct `node:*` imports, check with:
+
+```sh
+eliscript-check --no-js-interop examples/script-cli/main.eli
+```
+
 ## Emacs Setup
 
 Load the maintained mode directly from the checkout:

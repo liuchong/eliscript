@@ -1,0 +1,71 @@
+(module platform.path
+  (import "node:path" :as node-path)
+  (import "node:url" fileURLToPath)
+
+  (defconst path-sep (get node-path :sep))
+
+  (defun ensure-string (value label)
+    (unless (= (value-type value) "string")
+      (throw (new globalThis/TypeError (str label " must be a string"))))
+    value)
+
+  (defun path-join (&rest parts)
+    (let ((idx 0)
+          (len (js-length parts)))
+      (while (< idx len)
+        (ensure-string (aref parts idx) "path-join segment")
+        (setq idx (1+ idx)))
+      (js-call (get node-path :join) :apply nil parts)))
+
+  (defun path-resolve (&rest parts)
+    (let ((idx 0)
+          (len (js-length parts)))
+      (while (< idx len)
+        (ensure-string (aref parts idx) "path-resolve segment")
+        (setq idx (1+ idx)))
+      (js-call (get node-path :resolve) :apply nil parts)))
+
+  (defun path-dirname (p)
+    (ensure-string p "path-dirname")
+    (js-call node-path :dirname p))
+
+  (defun path-basename (p &optional ext)
+    (ensure-string p "path-basename")
+    (if (or (nil? ext) (undefined? ext))
+        (js-call node-path :basename p)
+      (progn
+        (ensure-string ext "path-basename ext")
+        (js-call node-path :basename p ext))))
+
+  (defun path-extname (p)
+    (ensure-string p "path-extname")
+    (js-call node-path :extname p))
+
+  (defun path-relative (from to)
+    (ensure-string from "path-relative from")
+    (ensure-string to "path-relative to")
+    (js-call node-path :relative from to))
+
+  (defun path-normalize (p)
+    (ensure-string p "path-normalize")
+    (js-call node-path :normalize p))
+
+  (defun path-absolute? (p)
+    (ensure-string p "path-absolute?")
+    (js-call node-path :isAbsolute p))
+
+  (defun path-file-url->path (url)
+    (ensure-string url "path-file-url->path")
+    (fileURLToPath url))
+
+  (export
+    path-absolute?
+    path-basename
+    path-dirname
+    path-extname
+    path-file-url->path
+    path-join
+    path-normalize
+    path-relative
+    path-resolve
+    path-sep))

@@ -1,0 +1,63 @@
+(module examples.script-cli.main
+  (import "eliscript/script"
+    count err? first json-stringify lookup mapv rest result-payload)
+  (import "eliscript/platform/cli" cli-help-text parse-cli-args)
+  (import "eliscript/platform/crypto" sha256-hex)
+  (import "eliscript/platform/fs" dir? exists? read-dir read-text realpath)
+  (import "eliscript/platform/path" path-join path-resolve)
+  (import "eliscript/platform/process" raw-argv set-exit-code write-stderr write-stdout)
+
+  (defconst cli-spec
+    (hash-map
+      :usage "Usage: eliscript-run examples/script-cli/main.eli -- [OPTIONS]"
+      :allow-positionals? false
+      :options
+      (hash-map
+        :dir (hash-map :short "d" :type :string :help "Directory to inspect (defaults to module directory)")
+        :suffix (hash-map :short "s" :type :string :default ".eli" :help "Filename suffix filter"))))
+
+  (defun summarize-directory (target-dir suffix)
+    (let* ((abs-dir (path-resolve target-dir))
+           (names (read-dir abs-dir :suffix suffix))
+           (entries (mapv
+                      (lambda (name)
+                        (let* ((full (path-join abs-dir name))
+                               (content (read-text full :fatal-utf8 t)))
+                          (hash-map
+                            "name" name
+                            "bytes" (count content)
+                            "sha256" (sha256-hex content))))
+                      names)))
+      (hash-map
+        "directory" abs-dir
+        "suffix" suffix
+        "count" (count entries)
+        "files" entries)))
+
+  (defun main ()
+    (let ((parsed (parse-cli-args cli-spec)))
+      (if (err? parsed)
+          (progn
+            (write-stderr (str (lookup (result-payload parsed) :message) "\n"))
+            (set-exit-code 2))
+        (let ((payload (result-payload parsed)))
+          (if (lookup payload :help?)
+              (write-stdout (cli-help-text cli-spec))
+            (let* ((opts (lookup payload :options))
+                   (target (or (lookup opts :dir) (module-dir)))
+                   (suffix (lookup opts :suffix)))
+              (if (not (dir? target))
+                  (progn
+                    (write-stderr (str "not a directory: " target "\n"))
+                    (set-exit-code 1))
+                (let ((summary (summarize-directory target suffix)))
+                  (write-stdout (str (json-stringify summary :pretty t :sort-keys t) "\n"))
+                  (set-exit-code 0)))))))))
+
+  (let ((entry (first (rest (raw-argv)))))
+    (when (and (= (value-type entry) "string")
+               (exists? (path-resolve entry))
+               (= (realpath (path-resolve entry)) (realpath (module-file))))
+      (main)))
+
+  (export main summarize-directory))

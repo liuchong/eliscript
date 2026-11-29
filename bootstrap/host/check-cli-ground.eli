@@ -14,7 +14,8 @@
          "  --root DIR        Contain local source imports below DIR\n"
          "  --portable NAME   Check NAME and its transitive portable closure\n"
          "  --stdin-file FILE Use standard input as the current contents of FILE\n"
-         "  --lint            Run static lint rules ELI-L0001..ELI-L0009\n"
+         "  --lint            Run static lint rules ELI-L0001..ELI-L0010\n"
+         "  --no-js-interop   Disallow unscoped js-*/js* forms and node:* imports\n"
          "  --strict          Fail with non-zero exit status on lint diagnostics\n"
          "  --json            Print the project check report\n"
          "  --diagnostic-format human|json\n"
@@ -29,6 +30,7 @@
           (root undefined)
           (stdinFile undefined)
           (lint false)
+          (noJsInterop false)
           (strict false)
           (jsonReport false)
           (diagnosticFormat "human")
@@ -62,6 +64,9 @@
               (setq stdinFile (js-call argumentsList :shift)))
             ((= argument "--lint")
               (setq lint t))
+            ((= argument "--no-js-interop")
+              (setq noJsInterop t)
+              (setq lint t))
             ((= argument "--strict")
               (setq strict t)
               (setq lint t))
@@ -89,6 +94,7 @@
             :configuration configuration
             :stdinFile stdinFile
             :lint lint
+            :noJsInterop noJsInterop
             :strict strict
             :jsonReport jsonReport
             :diagnosticFormat diagnosticFormat)))))
@@ -130,6 +136,9 @@
                                    (Object/assign (js-object) request
                                      (js-object :sourceOverrides sourceOverrides
                                        :lint (get parsed :lint)
+                                       :lintOptions (if (get parsed :noJsInterop)
+                                                      (js-object :rules (js-object "ELI-L0010" "error"))
+                                                      undefined)
                                        :compiler compiler
                                        :moduleDirectory (get actual-options :moduleDirectory)))))))
               (js-object :result result

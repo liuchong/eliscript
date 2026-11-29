@@ -1,0 +1,190 @@
+(module tests.script-runner-and-lint.test
+  (import "bun:test" afterAll beforeAll expect test)
+  (import "node:fs/promises" mkdir mkdtemp readdir readFile rm stat writeFile)
+  (import "node:os" tmpdir)
+  (import "node:path" join resolve)
+  (import "node:url" fileURLToPath pathToFileURL)
+  (import "../tools/backends/compiler-host-record.mjs" copyHostRecord)
+
+  (defconst dynamicImport (js* "(specifier) => import(specifier)"))
+  (defconst root (resolve (fileURLToPath (new globalThis.URL "." (js* "import.meta.url"))) ".."))
+  (defconst bootstrapPath (resolve root "bin/eliscript-bootstrap"))
+  (defconst runBin (resolve root "bin/eliscript-run"))
+  (defconst checkBin (resolve root "bin/eliscript-check"))
+  (defconst bunBin (get globalThis.process :execPath))
+  (defconst emacsBin (let ((v (get (get globalThis.process :env) :EMACS))) (if (nullish? v) "emacs" v)))
+  (defconst nodeBin (let ((v (get (get globalThis.process :env) :NODE))) (if (nullish? v) "node" v)))
+
+  (defvar workDir undefined)
+  (defvar compilerDir undefined)
+  (defvar compiler undefined)
+
+  (defasync runCmd (cmd &rest __opt)
+    (let* ((opts (if (undefined? (aref __opt 0)) (js-object) (aref __opt 0)))
+           (child (Bun/spawn cmd (js-object :cwd (if (get opts :cwd) (get opts :cwd) root)
+                                   :stdin "ignore"
+                                   :stdout "pipe"
+                                   :stderr "pipe"
+                                   :env (if (get opts :env) (get opts :env) (get globalThis.process :env))))))
+      (let ((parts (await (Promise/all (js-array (get child :exited)
+                                         (js-call (new globalThis.Response (get child :stdout)) :text)
+                                         (js-call (new globalThis.Response (get child :stderr)) :text))))))
+        (js-object :exitCode (aref parts 0) :stdout (aref parts 1) :stderr (aref parts 2)))))
+
+  (defun runtimeEnv (rt)
+    (copyHostRecord (get globalThis.process :env)
+      (js-object :ELISCRIPT_BOOTSTRAP_MODULE_DIR compilerDir :ELISCRIPT_JS_RUNTIME rt)))
+
+  (defasync seedLintBatch (cases)
+    (let ((inputFile (join workDir "seed-lint-cases.json")))
+      (await (writeFile inputFile (JSON/stringify cases) "utf8"))
+      (let* ((elisp "(progn
+  (require 'json)
+  (require 'eliscript)
+  (let* ((raw (with-temp-buffer
+                (insert-file-contents (getenv \"ELISCRIPT_LINT_CASES\"))
+                (buffer-string)))
+         (cases (json-parse-string raw :object-type 'alist :array-type 'list :null-object nil :false-object nil))
+         (results
+          (mapcar
+           (lambda (item)
+             (let* ((src (alist-get 'source item))
+                    (file (alist-get 'filename item))
+                    (opts (alist-get 'options item))
+                    (diags (eliscript-lint-string src file opts)))
+               (apply #'vector (mapcar #'eliscript-diagnostic-to-alist diags))))
+           cases)))
+    (princ (json-encode (apply #'vector results)))))")
+             (res (await (runCmd (js-array emacsBin "--batch" "-Q" "-L" (resolve root "compiler") "--eval" elisp)
+                           (js-object :env (copyHostRecord (get globalThis.process :env)
+                                             (js-object :LC_ALL "C" :LANG "C" :ELISCRIPT_LINT_CASES inputFile)))))))
+        (when (/= (get res :exitCode) 0)
+          (throw (new globalThis.Error (str "emacs seedLintBatch exited " (get res :exitCode) ": " (get res :stderr)))))
+        (JSON/parse (get res :stdout)))))
+
+  (beforeAll (async ()
+    (setq workDir (await (mkdtemp (join (tmpdir) "eliscript-runner-lint-test-"))))
+    (setq compilerDir (resolve workDir "compiler"))
+    (let ((built (await (runCmd (js-array bootstrapPath)
+                          (js-object :env (copyHostRecord (get globalThis.process :env)
+                                            (js-object :ELISCRIPT_BOOTSTRAP_OUT_DIR compilerDir)))))))
+      (js-call (expect (get built :exitCode)) :toBe 0))
+    (setq compiler (await (funcall dynamicImport (str (get (pathToFileURL (resolve compilerDir "compiler.mjs")) :href) "?runlint"))))) 30000)
+
+  (afterAll (async ()
+    (when workDir
+      (await (rm workDir (js-object :recursive t :force t))))))
+
+  (test "eliscript-run and ELI-L0010 (--no-js-interop) provide clean execution and Seed/Self-hosted parity"
+    (async ()
+      ;; 1. bin/eliscript-run concurrent runs, arg forwarding, exit code propagation, and clean temp dir
+      (let* ((projDir (join workDir "runner-proj"))
+             (echoScript (join projDir "echo.eli"))
+             (failScript (join projDir "fail.eli"))
+             (isolatedTmp (join workDir "isolated-tmp")))
+        (await (mkdir projDir (js-object :recursive t)))
+        (await (mkdir isolatedTmp (js-object :recursive t)))
+        (await (writeFile echoScript
+                 (str "(module runner.echo\n"
+                      "  (import \"eliscript/platform/process\" argv write-stdout)\n"
+                      "  (import \"eliscript/script\" json-stringify)\n"
+                      "  (write-stdout (str (json-stringify {:argv (argv) :dir (module-dir)}) \"\\n\")))\n")
+                 "utf8"))
+        (await (writeFile failScript
+                 (str "(module runner.fail\n"
+                      "  (import \"eliscript/platform/process\" set-exit-code)\n"
+                      "  (set-exit-code 42))\n")
+                 "utf8"))
+        (let* ((envWithTmp (copyHostRecord (runtimeEnv "bun") (js-object :TMPDIR isolatedTmp)))
+               (concurrentRuns (await (Promise/all
+                                        (js-array
+                                          (runCmd (js-array runBin "--root" projDir echoScript "--" "--flag-a" "one")
+                                            (js-object :env envWithTmp))
+                                          (runCmd (js-array runBin "--root" projDir echoScript "--" "--flag-b" "two")
+                                            (js-object :env envWithTmp))
+                                          (runCmd (js-array runBin "--runtime" "node" "--root" projDir echoScript "--" "three")
+                                            (js-object :env envWithTmp)))))))
+          (js-call (expect (get (aref concurrentRuns 0) :exitCode) (get (aref concurrentRuns 0) :stderr)) :toBe 0)
+          (js-call (expect (get (aref concurrentRuns 1) :exitCode) (get (aref concurrentRuns 1) :stderr)) :toBe 0)
+          (js-call (expect (get (aref concurrentRuns 2) :exitCode) (get (aref concurrentRuns 2) :stderr)) :toBe 0)
+          (let ((parsed0 (JSON/parse (get (aref concurrentRuns 0) :stdout)))
+                (parsed1 (JSON/parse (get (aref concurrentRuns 1) :stdout)))
+                (parsed2 (JSON/parse (get (aref concurrentRuns 2) :stdout))))
+            (js-call (expect (get parsed0 :argv)) :toEqual (js-array "--flag-a" "one"))
+            (js-call (expect (get parsed1 :argv)) :toEqual (js-array "--flag-b" "two"))
+            (js-call (expect (get parsed2 :argv)) :toEqual (js-array "three"))))
+        (let ((failRes (await (runCmd (js-array runBin "--root" projDir failScript)
+                                (js-object :env (copyHostRecord (runtimeEnv "bun") (js-object :TMPDIR isolatedTmp)))))))
+          (js-call (expect (get failRes :exitCode)) :toBe 42))
+        (js-call (expect (await (readdir isolatedTmp))) :toEqual (js-array))
+
+        ;; 2. --compile-only requires empty directory and preserves non-empty directories
+        (let ((emptyCompileDir (join workDir "compile-empty"))
+              (nonEmptyDir (join workDir "compile-nonempty"))
+              (sentinelFile (join workDir "compile-nonempty" "keep.txt")))
+          (await (mkdir emptyCompileDir (js-object :recursive t)))
+          (await (mkdir nonEmptyDir (js-object :recursive t)))
+          (await (writeFile sentinelFile "do-not-delete" "utf8"))
+          (let ((okCompile (await (runCmd (js-array runBin "--root" projDir "--compile-only" emptyCompileDir echoScript)
+                                    (js-object :env (runtimeEnv "bun")))))
+                (badCompile (await (runCmd (js-array runBin "--root" projDir "--compile-only" nonEmptyDir echoScript)
+                                     (js-object :env (runtimeEnv "bun"))))))
+            (js-call (expect (get okCompile :exitCode)) :toBe 0)
+            (let ((outJs (js-call (get okCompile :stdout) :trim)))
+              (js-call (expect outJs) :toContain ".mjs")
+              (js-call (expect (get (await (stat outJs)) :size)) :toBeGreaterThan 0))
+            (js-call (expect (get badCompile :exitCode)) :toBe 1)
+            (js-call (expect (await (readFile sentinelFile "utf8"))) :toBe "do-not-delete")))
+
+      ;; 3. ELI-L0010 Seed vs Self-hosted parity & CLI --no-js-interop vs default --lint
+      (let* ((lintDir (join workDir "lint-parity"))
+             (jsInteropFile (join lintDir "dirty.eli"))
+             (cleanFile (join lintDir "clean.eli"))
+             (cases (js-array
+                      (js-object :filename "j1.eli"
+                        :source "(module j1 (import \"node:fs\" readFileSync) (defun f () (js-call readFileSync \"a\")) (export f))"
+                        :options (js-object :rules (js-object "ELI-L0010" "error")))
+                      (js-object :filename "j2.eli"
+                        :source "(module j2 (defun f () (js* \"1 + 1\")) (export f))"
+                        :options (js-object :rules (js-object "ELI-L0010" "error")))
+                      (js-object :filename "j3.eli"
+                        :source "(module j3 (defun f () (js-object :a (js-array 1 2))) (export f))"
+                        :options (js-object :rules (js-object "ELI-L0010" "off")))))
+             (seedResults (await (seedLintBatch cases)))
+             (selfResults (js-call cases :map
+                            (lambda (item)
+                              (js-call compiler :lint_string (get item :source) (get item :filename) (get item :options))))))
+        ;; Exact code + count + locations across Seed and Self-hosted
+        (let ((idx 0))
+          (while (< idx (js-length cases))
+            (let ((sCodes (js-call (aref seedResults idx) :map (lambda (d) (str (get d :code) ":" (get d :severity) ":" (get (get (get d :location) :start) :line)))))
+                  (hCodes (js-call (aref selfResults idx) :map (lambda (d) (str (get d :code) ":" (get d :severity) ":" (get (get (get d :location) :start) :line))))))
+              (js-call (expect hCodes) :toEqual sCodes))
+            (setq idx (1+ idx))))
+        (js-call (expect (js-length (js-call (aref selfResults 0) :filter (lambda (d) (= (get d :code) "ELI-L0010"))))) :toBeGreaterThanOrEqual 2)
+        (js-call (expect (js-length (aref selfResults 2))) :toBe 0)
+
+        (await (mkdir lintDir (js-object :recursive t)))
+        (await (writeFile jsInteropFile "(module dirty.mod (defun f () (js-object :k 1)) (export f))\n" "utf8"))
+        (await (writeFile cleanFile "(module clean.mod (defun f (x) (+ x 1)) (export f))\n" "utf8"))
+
+        ;; Default --lint remains backward-compatible (ELI-L0010 off), while --no-js-interop fails with ELI-L0010
+        (let ((lintDefault (await (runCmd (js-array checkBin "--lint" "--strict" "--diagnostic-format" "json" jsInteropFile)
+                                    (js-object :env (runtimeEnv "bun")))))
+              (lintNoJs (await (runCmd (js-array checkBin "--no-js-interop" "--diagnostic-format" "json" jsInteropFile)
+                                 (js-object :env (runtimeEnv "bun")))))
+              (exampleCheck (await (runCmd (js-array checkBin "--no-js-interop" (resolve root "examples/script-cli/main.eli"))
+                                     (js-object :env (runtimeEnv "bun")))))
+              (readyCheck (await (runCmd (js-array checkBin "--no-js-interop" (resolve root "tools/ci/check-release-ready.eli"))
+                                   (js-object :env (runtimeEnv "bun")))))
+              (exampleRun (await (runCmd (js-array runBin (resolve root "examples/script-cli/main.eli") "--" "--dir" (resolve root "examples/script-cli"))
+                                   (js-object :env (runtimeEnv "bun"))))))
+          (js-call (expect (get lintDefault :exitCode)) :toBe 0)
+          (js-call (expect (get lintNoJs :exitCode)) :toBe 1)
+          (js-call (expect (str (get lintNoJs :stdout) (get lintNoJs :stderr))) :toContain "ELI-L0010")
+          (js-call (expect (get exampleCheck :exitCode)) :toBe 0)
+          (js-call (expect (get readyCheck :exitCode)) :toBe 0)
+          (js-call (expect (get exampleRun :exitCode)) :toBe 0)
+          (let ((summary (JSON/parse (get exampleRun :stdout))))
+            (js-call (expect (get summary :count)) :toBeGreaterThanOrEqual 1)))))))
+)

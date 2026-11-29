@@ -8,12 +8,14 @@ them to the portable language core. They never select a browser or worker
 global implicitly. Applications pass a host object and an explicit grant list,
 then pass the resulting frozen token only to code that needs that authority.
 
-All platform modules in this directory (`browser.eli`, `http.eli`, and
-`worker.eli`, alongside the host runtime adapters `bun.mjs`, `node.mjs`, and
-`deno.mjs`) are maintained as `.eli` sources in Git and materialized/compiled to
-`.mjs` during `make bootstrap-backends` (with zero tracked `.mjs` files in the
-repository). Both extensionless package subpath imports
-(`(import "eliscript/platform/browser" ...)`) and explicit `.mjs` specifiers are
+All platform modules in this directory (`browser.eli`, `http.eli`, `worker.eli`,
+and the CLI automation modules `cli.eli`, `crypto.eli`, `exec.eli`, `fs.eli`,
+`path.eli`, and `process.eli`, alongside the host runtime adapters `bun.mjs`,
+`node.mjs`, and `deno.mjs`) are maintained as `.eli` sources in Git and
+materialized/compiled to `.mjs` during `make bootstrap-backends` (with zero
+tracked `.mjs` files in the repository). Both extensionless package subpath
+imports (`(import "eliscript/platform/browser" ...)`,
+`(import "eliscript/platform/fs" ...)`) and explicit `.mjs` specifiers are
 supported.
 
 ## Browser
@@ -67,6 +69,24 @@ The reference Emacs compute worker appends a request context whose
 The same package re-exports the canonical worker value-codec and chunk-stream
 APIs (`worker.eli`). Exact semantics and limitations are specified in
 [0126](../specs/0126-explicit-host-capability-packages.md).
+
+## CLI Scripting Modules
+
+For command-line tools and repository automation running directly on Bun or
+Node (`eliscript-run` or `eliscript-build`), six pure-Lisp boundary packages wrap
+host `node:*` APIs and accept/return persistent Vectors, persistent Maps,
+`Uint8Array` bytes, and `eliscript/result` values without exposing raw `js-*`
+helpers in user scripts:
+
+- `eliscript/platform/path`: pure path resolution, joining, normalization, and `file://` URL conversion (`path-join`, `path-resolve`, `path-dirname`, `path-basename`, `path-extname`, `path-relative`, `path-normalize`, `path-absolute?`, `path-file-url->path`, `path-sep`).
+- `eliscript/platform/fs`: bounded UTF-8/binary reads (`read-text`, `read-bytes`), atomic text writes (`write-text-atomic`), stat/lstat persistent records, directory traversal (`read-dir`), `mkdir`, `mkdtemp`, `copy-file`, `rename`, and `rm`.
+- `eliscript/platform/process`: `argv`, `raw-argv`, `cwd`, persistent `env`, `env-get`, `env-require`, `platform`, `arch`, `pid`, `executable-path`, `hrtime-ns`, `write-stdout`, `write-stderr`, `set-exit-code`, and `exit`.
+- `eliscript/platform/exec`: synchronous and asynchronous subprocess execution (`exec-sync`, `exec-async`, `exec-bounded` with wall-clock timeouts and captured-byte caps).
+- `eliscript/platform/crypto`: `sha256-hex`, `sha512-hex`, streaming `sha256-file`, `random-bytes`, and `random-uuid`.
+- `eliscript/platform/cli`: declarative command-line option/positional flag parsing (`parse-cli-args`, `cli-help-text`).
+
+See [0191](../specs/0191-pure-lisp-script-platform-and-cli-runner.md) for the
+complete contract and option maps.
 
 ## License
 
