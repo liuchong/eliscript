@@ -145,6 +145,48 @@ jobs:
         run: |
           set -eu
           make bootstrap-backends
+          bun -e '
+            import { readdir, readFile, rm, writeFile } from "node:fs/promises";
+            import { join, relative, resolve, sep } from "node:path";
+            import { buildProject } from "./bootstrap/host/project-ground.mjs";
+            const root = process.cwd();
+            const stdlibRoot = resolve(root, "stdlib");
+            const stdlibOut = resolve(root, "dist/stdlib");
+            async function collect(dir, suffix) {
+              const out = [];
+              for (const entry of await readdir(dir, { withFileTypes: true })) {
+                const full = join(dir, entry.name);
+                if (entry.isDirectory()) out.push(...(await collect(full, suffix)));
+                else if (entry.name.endsWith(suffix)) out.push(full);
+              }
+              return out.sort();
+            }
+            const entries = await collect(stdlibRoot, ".eli");
+            await rm(stdlibOut, { recursive: true, force: true });
+            await buildProject({ entries, root: stdlibRoot, outDir: stdlibOut, moduleDirectory: resolve(root, "dist/bootstrap"), useCache: false, treeShake: false });
+            for (const outputPath of await collect(stdlibOut, ".mjs")) {
+              const depth = relative(stdlibOut, outputPath).split(sep).length - 1;
+              const oldPrefix = "../".repeat(depth + 1) + "runtime/";
+              const newPrefix = "../".repeat(depth + 2) + "runtime/";
+              const pairs = [
+                [oldPrefix, newPrefix],
+                ["eliscript/runtime/core/", newPrefix + "core/"],
+                ["eliscript/runtime/wire/", newPrefix + "wire/"],
+                ["eliscript/runtime/testing/", newPrefix + "testing/"],
+              ];
+              let changed = false;
+              const lines = (await readFile(outputPath, "utf8")).split("\n").map((line) => {
+                if (!line.startsWith("import ")) return line;
+                let updated = line;
+                for (const [src, dst] of pairs) {
+                  updated = updated.replaceAll(` from "${src}`, ` from "${dst}`).replaceAll(`import "${src}`, `import "${dst}`);
+                }
+                if (updated !== line) changed = true;
+                return updated;
+              });
+              if (changed) await writeFile(outputPath, lines.join("\n"), "utf8");
+            }
+          '
           # Publication is irreversible. A successful pack or benchmark cannot
           # replace all required checks on this exact signed release commit.
           if [ "$ALLOW_LOCAL_VERIFIED_GATE" = "true" ]; then
