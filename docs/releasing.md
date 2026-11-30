@@ -129,8 +129,12 @@ pass `allow_local_verified_gate=true` (still rejecting any queued or in-progress
 runs on that commit). The package is publishable in manifest terms; there is no
 `private: true` latch to remove.
 
-The working candidate version is `0.1.4`. Preparing its quality does not authorize npm
-publication, a GitHub Release or a signed release tag.
+The latest released version is `0.1.5` (signed tag `v0.1.5` at
+`7a274a5aece4e6be4c19462ffae6606f2aaaaaa4` with workflow fix
+`49a8b87bb6c84f0d68ee2a1559b8df4101d73bd5`, `eliscript-0.1.5.tgz` shasum
+`3b5237a18b84ede1c6bae6376716f1ce766dcdce`, and npm OIDC provenance via
+`release.yml` run `46363387967`). Preparing candidate quality does not authorize
+npm publication, a GitHub Release or a signed release tag.
 
 ### 0.1.4 candidate quality checklist
 

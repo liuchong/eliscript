@@ -29,7 +29,7 @@ Building from source needs either headless [FEmacs `elisp`](https://femacs.com/)
 bootstrapping and core byte compilation) or GNU Emacs 29 or newer (pinned GNU
 Emacs 32.0.50 for CI full-editor and Org compatibility; override either host
 with `EMACS=...`), Bun 1.4 or newer, and Node.js 24 or newer. The compiled Stage
-3 compiler ships in the release tarball (`eliscript@0.1.4`), so a consumer needs
+3 compiler ships in the release tarball (`eliscript@0.1.5`), so a consumer needs
 only Node.js 24+ or Bun 1.4+; releases are published to GitHub Releases and the
 npm registry (`eliscript`).
 
@@ -61,7 +61,7 @@ without a build server or repository files. Include `dist/browser/loader.js`
 and use either `data-eliscript` or `<script type="text/eliscript">` tags:
 
 ```html
-<script defer src="https://unpkg.com/eliscript@0.1.4/dist/browser/loader.js"></script>
+<script defer src="https://unpkg.com/eliscript@0.1.5/dist/browser/loader.js"></script>
 <script type="text/eliscript">
 (module app.live
   (print "Hello from in-browser Eliscript!"))
