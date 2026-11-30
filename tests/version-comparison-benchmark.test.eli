@@ -4,7 +4,7 @@
   (import "node:path" resolve join basename)
   (import "node:child_process" spawnSync)
   (import "bun:test" expect test)
-  (import "../tools/performance/version-comparison.mjs" VERSION_COMPARISON_DIMENSIONS VERSION_COMPARISON_FORMAT VERSION_COMPARISON_WORKLOADS mergeReleaseNotesWithSummary renderReleaseNotesSummary renderVersionComparisonMarkdown resolveVersionComparisonMatrix runVersionComparisonBenchmark validateVersionComparisonReport validateVersionComparisonAcceptance measureEliscriptDirectory writeReleaseComparisonBundle)
+  (import "../tools/performance/version-comparison.mjs" VERSION_COMPARISON_DIMENSIONS VERSION_COMPARISON_FORMAT VERSION_COMPARISON_WORKLOADS VERSION_COMPARISON_POLICY evaluateVersionComparisonAcceptance mergeReleaseNotesWithSummary renderReleaseNotesSummary renderVersionComparisonMarkdown resolveVersionComparisonMatrix runVersionComparisonBenchmark validateVersionComparisonReport validateVersionComparisonAcceptance measureEliscriptDirectory writeReleaseComparisonBundle)
   (defconst projectRoot (resolve (js* "import.meta.dir") ".."))
   (defun metrics (factor) (Object/fromEntries (js-call VERSION_COMPARISON_WORKLOADS :map (lambda (w index) (js-array (get w :id) (* (1+ index) factor))))))
   (defun be (actual expected) (js-call (expect actual) :toBe expected))
@@ -54,10 +54,10 @@
       (same (get (get (get report :results) :previousMajor) :samplesMs) (get baseline :samplesMs))
       (same (get (get (get report :results) :previousMajor) :calibration) (get baseline :calibration))
       (contains (renderVersionComparisonMarkdown report) "Calls per batch")
-      (put (get latest :metricsMs) id 2.01)
-      (put (get latest :samplesMs) id (js-array 1.5 2.01 2.1))
+      (put (get latest :metricsMs) id 2.1)
+      (put (get latest :samplesMs) id (js-array 1.5 2.1 2.5))
       (js-call (expect (lambda () (validateVersionComparisonAcceptance report))) :toThrow "regresses against previousMinor")
-      (contains (renderVersionComparisonMarkdown report) "1.5, 2.01, 2.1")
+      (contains (renderVersionComparisonMarkdown report) "1.5, 2.1, 2.5")
       (put (get latest :metricsMs) id 2.3)
       (put (get latest :samplesMs) id (js-array 2.21 2.3 2.4))
       (js-call (expect (lambda () (validateVersionComparisonAcceptance report))) :toThrow "regresses against previousMinor"))))
@@ -96,11 +96,16 @@
           (put samples id invalid)
           (js-call (expect (lambda () (validateVersionComparisonReport report))) :toThrow "invalid samples"))))))
 
-  (test "release acceptance checks unrounded native improvement and every prior-version regression" (async ()
+  (test "release acceptance checks unrounded native improvement and policy regression bounds" (async ()
     (let ((report (await (acceptance-report))))
       (be (validateVersionComparisonAcceptance report) report)
-      (put (get (get (get report :results) :latest) :metricsMs) "sequence.first10k" 2.000001)
-      (put (get (get (get report :results) :latest) :samplesMs) "sequence.first10k" (js-array 1.9 2.000001 2.1))
+      ;; Native Emacs Lisp comparison stays strictly zero-tolerance.
+      (put (get (get (get report :results) :latest) :metricsMs) "sequence.first10k" 3)
+      (put (get (get (get report :results) :latest) :samplesMs) "sequence.first10k" (js-array 2.9 3 3.1))
+      (js-call (expect (lambda () (validateVersionComparisonAcceptance report))) :toThrow "does not outperform native Emacs Lisp")
+      ;; Restore within Emacs, then exceed prior-version policy cap (> 3% + 5e-8ms).
+      (put (get (get (get report :results) :latest) :metricsMs) "sequence.first10k" 2.07)
+      (put (get (get (get report :results) :latest) :samplesMs) "sequence.first10k" (js-array 1.9 2.07 2.2))
       (js-call (expect (lambda () (validateVersionComparisonAcceptance report))) :toThrow "regresses against previousMinor")
       (js-call VERSION_COMPARISON_WORKLOADS :forEach (lambda (workload)
         (put (get (get (get report :results) :latest) :metricsMs) (get workload :id) 1000)
@@ -303,7 +308,7 @@
           (js-call (expect (js-call (get child :stdout) :trim)) :toBe "")
           (js-call VERSION_COMPARISON_WORKLOADS :forEach (lambda (workload)
             (contains (get child :stderr) (get workload :id)))))
-        (finally (await (rm directory (js-object :recursive t :force t)))))))
+        (finally (await (rm directory (js-object :recursive t :force t))))))))
 
   (test "the worker CLI rejects an unknown workload id without producing a record" (lambda ()
     (let* ((runner (join projectRoot "tools/performance/version-comparison-runner.mjs"))
@@ -314,4 +319,123 @@
       (js-call (expect (not (= (get child :status) 0))) :toBe t)
       (js-call (expect (js-call (get child :stdout) :trim)) :toBe "")
       (contains (get child :stderr) "unknown benchmark workload id"))))
-))
+
+  (defun custom-sampled-metrics (perWorkloadFn)
+    (let ((values (js-object)) (samples (js-object)) (calibrations (js-object)))
+      (js-call VERSION_COMPARISON_WORKLOADS :forEach (lambda (workload index)
+        (let* ((id (get workload :id))
+               (minimum (get workload :minimumIterations))
+               (v (funcall perWorkloadFn id index)))
+          (put values id v)
+          (put samples id (js-array (* v 0.9) v (* v 1.1)))
+          (put calibrations id (js-object :minimumIterations minimum
+                                          :iterationsPerBatch (* minimum 2)
+                                          :batchMs (js-array 1 1.1 1.2))))))
+      (js-object :metricsMs values :samplesMs samples :calibration calibrations)))
+
+  (test "anti-creep layer 1: within 3% + 0.05ns cap and <= 1.5% geomean passes with transparent verdicts" (async ()
+    (let* ((measured (js-array))
+           (report (await (runVersionComparisonBenchmark (js-object :currentVersion "0.1.5"
+             :releasedTags (js-array "v0.1.3" "v0.1.4") :emacsVersion "32.0.50"
+             :measureEmacsLisp (async () (sampled-metrics 10))
+             :measureEliscriptTarget (async (target)
+               (js-call measured :push (get target :id))
+               (let ((tid (get target :id)))
+                 (if (= tid "latest")
+                   (custom-sampled-metrics (lambda (id idx)
+                     (cond
+                       ((= id "value.equalSameRef10k") 1.0e-7)
+                       ((= id "sequence.last10k") 2.05)
+                       (t (* (1+ idx) 0.98)))))
+                   (custom-sampled-metrics (lambda (id idx)
+                     (if (= id "value.equalSameRef10k") 8.0e-8 (1+ idx))))))))))))
+      ;; v0.1.4 equals previousMinor so performanceAnchor deduplicates cleanly without extra run.
+      (same measured (js-array "previousMinor" "latest"))
+      (be (get (get (get report :results) :performanceAnchor) :tag) (get VERSION_COMPARISON_POLICY :anchorTag))
+      (be (get (get (get report :results) :performanceAnchor) :deduplicatedFrom) "previousMinor")
+      (be (validateVersionComparisonAcceptance report) report)
+      (be (get (get report :acceptance) :verdict) "within-noise-band")
+      (let ((md (renderVersionComparisonMarkdown report))
+            (summary (renderReleaseNotesSummary report)))
+        (contains md "performanceAnchor")
+        (contains md "within-noise-band")
+        (contains md "strict")
+        (contains summary "performanceAnchor")
+        (contains summary "within-noise-band")))))
+
+  (test "anti-creep layer 2: any single workload exceeding 3% + 0.05ns fails even if geomean stays below 1.5%" (async ()
+    (let* ((report (await (runVersionComparisonBenchmark (js-object :currentVersion "0.1.5"
+              :releasedTags (js-array "v0.1.4") :emacsVersion "32.0.50"
+              :measureEmacsLisp (async () (sampled-metrics 20))
+              :measureEliscriptTarget (async (target)
+                (if (= (get target :id) "latest")
+                  (custom-sampled-metrics (lambda (id _idx)
+                    (if (= id "order.sort10k") 10.32 10)))
+                  (custom-sampled-metrics (lambda (_id _idx) 10)))))))))
+      (js-call (expect (lambda () (validateVersionComparisonAcceptance report))) :toThrow "regresses against previousMinor"))))
+
+  (test "anti-creep layer 3: uniform +2% slowdown passes per-workload 3% cap yet fails geometric mean 1.5% guard" (async ()
+    (let* ((report (await (runVersionComparisonBenchmark (js-object :currentVersion "0.1.5"
+              :releasedTags (js-array "v0.1.4") :emacsVersion "32.0.50"
+              :measureEmacsLisp (async () (sampled-metrics 20))
+              :measureEliscriptTarget (async (target)
+                (if (= (get target :id) "latest")
+                  (custom-sampled-metrics (lambda (_id _idx) 10.2))
+                  (custom-sampled-metrics (lambda (_id _idx) 10)))))))))
+      (try
+        (progn (validateVersionComparisonAcceptance report)
+          (throw (new globalThis.Error "expected geometric mean guard failure")))
+        (catch error
+          (contains (get error :message) "geometric mean")
+          (contains (get error :message) "regresses against previousMinor"))))))
+
+  (test "anti-creep anchor ratchet: +2% vs previousMinor passing locally yet +4.04% cumulative vs pinned v0.1.4 fails" (async ()
+    (let* ((measured (js-array))
+           (report (await (runVersionComparisonBenchmark (js-object :currentVersion "0.1.6"
+             :releasedTags (js-array "v0.1.4" "v0.1.5") :emacsVersion "32.0.50"
+             :measureEmacsLisp (async () (sampled-metrics 20))
+             :measureEliscriptTarget (async (target)
+               (let ((tid (get target :id)))
+                 (js-call measured :push tid)
+                 (cond
+                   ((= tid "performanceAnchor") (custom-sampled-metrics (lambda (_id _idx) 10)))
+                   ((= tid "previousMinor")
+                    (custom-sampled-metrics (lambda (id _idx) (if (= id "order.sort10k") 10.2 10))))
+                   (t
+                    (custom-sampled-metrics (lambda (id _idx) (if (= id "order.sort10k") 10.404 10))))))))))))
+      ;; Independent measurement of both v0.1.5 and pinned v0.1.4 on the same host run.
+      (same measured (js-array "previousMinor" "performanceAnchor" "latest"))
+      (be (get (get (get (evaluateVersionComparisonAcceptance (get report :results)) :baselines) :previousMinor) :verdict) "within-noise-band")
+      (try
+        (progn (validateVersionComparisonAcceptance report)
+          (throw (new globalThis.Error "expected pinned performanceAnchor ratchet failure")))
+        (catch error
+          (contains (get error :message) "regresses against performanceAnchor")
+          (be (js-call (get error :message) :includes "regresses against previousMinor") false))))))
+
+  (test "missing or stripped performanceAnchor evidence or tampered policy is rejected" (async ()
+    (let* ((sampled (sampled-metrics 5))
+           (report (await (runVersionComparisonBenchmark (js-object :currentVersion "0.1.6"
+             :releasedTags (js-array "v0.1.4" "v0.1.5") :emacsVersion "32.0.50"
+             :measureEmacsLisp (async () (sampled-metrics 20))
+             :measureEliscriptTarget (async () sampled)))))
+           (anchorRes (get (get report :results) :performanceAnchor))
+           (origSamples (get anchorRes :samplesMs))
+           (origCal (get anchorRes :calibration))
+           (origMetrics (get anchorRes :metricsMs)))
+      (be (validateVersionComparisonAcceptance report) report)
+      (js-call (expect (Reflect/deleteProperty anchorRes "samplesMs")) :toBe t)
+      (js-call (expect (lambda () (validateVersionComparisonReport report))) :toThrow "invalid samples")
+      (put anchorRes :samplesMs origSamples)
+      (js-call (expect (Reflect/deleteProperty anchorRes "calibration")) :toBe t)
+      (js-call (expect (lambda () (validateVersionComparisonReport report))) :toThrow "invalid calibration")
+      (put anchorRes :calibration origCal)
+      (js-call (expect (Reflect/deleteProperty anchorRes "metricsMs")) :toBe t)
+      (js-call (expect (lambda () (validateVersionComparisonReport report))) :toThrow "invalid metric")
+      (put anchorRes :metricsMs origMetrics)
+      (js-call (expect (Reflect/deleteProperty (get report :results) "performanceAnchor")) :toBe t)
+      (js-call (expect (lambda () (validateVersionComparisonReport report))) :toThrow "missing dimension performanceAnchor")
+      (put (get report :results) :performanceAnchor anchorRes)
+      (put report :policy (Object/assign (js-object) VERSION_COMPARISON_POLICY (js-object :maxWorkloadRegressionRatio 0.04)))
+      (js-call (expect (lambda () (validateVersionComparisonAcceptance report))) :toThrow "canonical repository performance policy"))))
+)

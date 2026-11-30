@@ -263,8 +263,13 @@ precedence over parent rules when they address the same decision.
   4. `latest` (current workspace version).
   Generated JavaScript runtime and standard-library workloads must outperform
   native Emacs Lisp across core collection, sequence, ordering, aggregation, and
-  deep zipper workloads, and must not introduce unexplained regressions against
-  `previousMajor` or `previousMinor`.
+  deep zipper workloads (zero tolerance), and must satisfy the three-layer
+  anti-creep regression policy in
+  `tools/performance/version-comparison-policy.json` against `previousMajor`,
+  `previousMinor`, and the pinned non-regressing high-water `performanceAnchor`
+  (`v0.1.4`, never auto-downgraded): each workload within
+  `<= baseline * (1 + 0.03) + 5e-8 ms` and overall shifted geometric mean
+  ratio `<= 1.015` (`+1.5%`).
 - **PERF-03** - **Long-Term Continuous Optimization**: Treat algorithmic time
   and space complexity, JavaScript JIT friendliness, allocation density, and
   compiled artifact sizes (`.mjs`, browser bundles, WASM, and native binaries)

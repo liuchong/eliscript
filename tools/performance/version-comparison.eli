@@ -16,6 +16,14 @@
   (defconst VERSION_COMPARISON_DIMENSIONS
     (Object/freeze (js-array "emacsLisp" "previousMajor" "previousMinor" "latest")))
 
+  (defconst VERSION_COMPARISON_ALL_DIMENSIONS
+    (Object/freeze (js-array "emacsLisp" "previousMajor" "previousMinor" "latest" "performanceAnchor")))
+
+  (defconst VERSION_COMPARISON_BASELINE_DIMENSIONS
+    (Object/freeze (js-array "previousMajor" "previousMinor" "performanceAnchor")))
+
+  (defconst VERSION_COMPARISON_POLICY_FORMAT "eliscript-version-comparison-policy")
+
   ;; One Git-declared input binds the minimum batch size of every workload for
   ;; the JavaScript runner, the native Emacs driver and report validation.
   (defconst VERSION_COMPARISON_MINIMA
@@ -77,12 +85,43 @@
         (- (get left :minor) (get right :minor))
         (- (get left :patch) (get right :patch)))))
 
+  (defun validateVersionComparisonPolicy (policy)
+    (unless (and (not (nullish? policy))
+                 (= (value-type policy) "object")
+                 (= (get policy :format) VERSION_COMPARISON_POLICY_FORMAT))
+      (throw (new globalThis.TypeError "invalid version comparison policy format")))
+    (let ((anchor (parseSemver (get policy :anchorTag)))
+          (maxWorkload (get policy :maxWorkloadRegressionRatio))
+          (absFloor (get policy :absoluteNoiseFloorMs))
+          (maxGeo (get policy :maxGeometricMeanRegressionRatio)))
+      (unless anchor
+        (throw (new globalThis.TypeError "invalid policy anchorTag")))
+      (unless (and (= (value-type maxWorkload) "number") (Number/isFinite maxWorkload) (>= maxWorkload 0) (<= maxWorkload 0.05))
+        (throw (new globalThis.TypeError "invalid policy maxWorkloadRegressionRatio")))
+      (unless (and (= (value-type absFloor) "number") (Number/isFinite absFloor) (>= absFloor 0) (<= absFloor 1e-6))
+        (throw (new globalThis.TypeError "invalid policy absoluteNoiseFloorMs")))
+      (unless (and (= (value-type maxGeo) "number") (Number/isFinite maxGeo) (>= maxGeo 0) (<= maxGeo 0.03))
+        (throw (new globalThis.TypeError "invalid policy maxGeometricMeanRegressionRatio")))
+      policy))
+
+  (defconst VERSION_COMPARISON_POLICY
+    (Object/freeze
+      (validateVersionComparisonPolicy
+        (JSON/parse
+          (readFileSync
+            (new globalThis.URL "./version-comparison-policy.json" (js* "import.meta.url"))
+            "utf8")))))
+
   (defun resolveVersionComparisonMatrix (&optional rawOptions)
     (let* ((options (nullish rawOptions (js-object)))
            (currentVersion (get options :currentVersion))
            (releasedTags (nullish (get options :releasedTags) (js-array)))
            (emacsVersion (nullish (get options :emacsVersion) "unknown"))
+           (rawAnchor (nullish (get options :anchorTag) (get VERSION_COMPARISON_POLICY :anchorTag)))
+           (anchorParsed (parseSemver rawAnchor))
            (current (parseSemver currentVersion)))
+      (unless anchorParsed
+        (throw (new globalThis.TypeError (str "invalid anchor semantic version: " (globalThis.String rawAnchor)))))
       (unless current
         (throw (new globalThis.TypeError (str "invalid current semantic version: " (globalThis.String currentVersion)))))
       (let ((parsedReleases (js-array))
@@ -106,6 +145,9 @@
                (bestMinor (nullish (js-call priorReleases :at -1) nil))
                (bestMajor (nullish (js-call priorMajorReleases :at -1) nil))
                (sameMajorAndMinor (globalThis.Boolean (and bestMajor bestMinor (= (get bestMajor :version) (get bestMinor :version)))))
+               (anchorMatch (nullish (js-call priorReleases :find (lambda (entry) (= (get entry :version) (get anchorParsed :version)))) nil))
+               (anchorSameMinor (globalThis.Boolean (and anchorMatch bestMinor (= (get anchorMatch :version) (get bestMinor :version)))))
+               (anchorSameMajor (globalThis.Boolean (and anchorMatch bestMajor (= (get anchorMatch :version) (get bestMajor :version)))))
                (emacsDimension
                  (Object/freeze
                    (js-object
@@ -156,6 +198,32 @@
                        :tag nil
                        :reason "initial-release"
                        :sameAsPreviousMajor false))))
+               (performanceAnchorDimension
+                 (if anchorMatch
+                   (Object/freeze
+                     (js-object
+                       :id "performanceAnchor"
+                       :label "高水位性能锚点"
+                       :status "active"
+                       :version (get anchorMatch :version)
+                       :tag (get anchorMatch :tag)
+                       :reason (if anchorSameMinor
+                                 "same-as-previous-minor"
+                                 (if anchorSameMajor "same-as-previous-major" "pinned-high-water-anchor"))
+                       :sameAsPreviousMinor anchorSameMinor
+                       :sameAsPreviousMajor anchorSameMajor))
+                   (Object/freeze
+                     (js-object
+                       :id "performanceAnchor"
+                       :label "高水位性能锚点"
+                       :status "absent"
+                       :version nil
+                       :tag (get anchorParsed :tag)
+                       :reason (if (<= (compareSemver current anchorParsed) 0)
+                                 "before-anchor-release"
+                                 "anchor-tag-not-in-releases")
+                       :sameAsPreviousMinor false
+                       :sameAsPreviousMajor false))))
                (latestDimension
                  (Object/freeze
                    (js-object
@@ -170,6 +238,7 @@
               :emacsLisp emacsDimension
               :previousMajor previousMajorDimension
               :previousMinor previousMinorDimension
+              :performanceAnchor performanceAnchorDimension
               :latest latestDimension))))))
 
   (defasync capture (command &optional rawOptions)
@@ -326,13 +395,60 @@
                 (catch error
                   (await (rm worktreeDir (js-object :recursive t :force t)))))))))))
 
-  (defun roundRatio (numerator denominator)
-    (if (and (not (eq numerator nil)) (not (eq numerator undefined)) (> denominator 0))
-      (globalThis.Number (js-call (/ numerator denominator) :toFixed 2))
+  (defun roundTwoDecimals (value)
+    (if (and (not (eq value nil)) (not (eq value undefined)) (Number/isFinite value))
+      (globalThis.Number (js-call value :toFixed 2))
       nil))
 
-  (defun buildSpeedupComparisons (results)
-    (let* ((comparisons (js-object))
+  (defun roundFourDecimals (value)
+    (if (and (not (eq value nil)) (not (eq value undefined)) (Number/isFinite value))
+      (globalThis.Number (js-call value :toFixed 4))
+      nil))
+
+  (defun roundRatio (numerator denominator)
+    (if (and (not (eq numerator nil)) (not (eq numerator undefined)) (> denominator 0))
+      (roundTwoDecimals (/ numerator denominator))
+      nil))
+
+  (defun workloadRegressionLimit (baselineMs policy)
+    (+ (* baselineMs (+ 1 (get policy :maxWorkloadRegressionRatio)))
+       (get policy :absoluteNoiseFloorMs)))
+
+  (defun workloadDeltaPct (latestMs baselineMs)
+    (if (and (not (nullish? latestMs)) (not (nullish? baselineMs)) (> baselineMs 0))
+      (roundTwoDecimals (* (/ (- latestMs baselineMs) baselineMs) 100))
+      nil))
+
+  (defun workloadVerdict (latestMs baselineMs policy)
+    (if (or (nullish? latestMs) (nullish? baselineMs) (<= baselineMs 0))
+      nil
+      (if (<= latestMs baselineMs)
+        "strict"
+        (if (<= latestMs (workloadRegressionLimit baselineMs policy))
+          "within-noise-band"
+          "regressed"))))
+
+  (defun baselineGeometricMeanRatio (latestMetrics baselineMetrics policy)
+    (let ((absFloor (get policy :absoluteNoiseFloorMs))
+          (sumLog 0)
+          (count 0)
+          (idx 0))
+      (while (< idx (js-length VERSION_COMPARISON_WORKLOADS))
+        (let* ((id (get (aref VERSION_COMPARISON_WORKLOADS idx) :id))
+               (latMs (get latestMetrics id))
+               (baseMs (get baselineMetrics id)))
+          (when (and (= (value-type latMs) "number") (Number/isFinite latMs) (> latMs 0)
+                     (= (value-type baseMs) "number") (Number/isFinite baseMs) (> baseMs 0))
+            (setq sumLog (+ sumLog (js-call globalThis.Math :log (/ (+ latMs absFloor) (+ baseMs absFloor)))))
+            (setq count (1+ count))))
+        (setq idx (1+ idx)))
+      (if (> count 0)
+        (js-call globalThis.Math :exp (/ sumLog count))
+        nil)))
+
+  (defun buildSpeedupComparisons (results &optional rawPolicy)
+    (let* ((policy (nullish rawPolicy VERSION_COMPARISON_POLICY))
+           (comparisons (js-object))
            (latestRes (get results :latest))
            (latestMetrics (if latestRes (get latestRes :metricsMs) nil)))
       (if (not latestMetrics)
@@ -342,22 +458,79 @@
             (let* ((workload (aref VERSION_COMPARISON_WORKLOADS idx))
                    (id (get workload :id))
                    (latestMs (get latestMetrics id))
-                   (emacsRes (get results :emacsLisp))
-                   (emacsMetrics (if emacsRes (get emacsRes :metricsMs) nil))
+                   (emacsMetrics (let ((r (get results :emacsLisp))) (if r (get r :metricsMs) nil)))
                    (emacsMs (if emacsMetrics (nullish (get emacsMetrics id) nil) nil))
-                   (majorRes (get results :previousMajor))
-                   (majorMetrics (if majorRes (get majorRes :metricsMs) nil))
+                   (majorMetrics (let ((r (get results :previousMajor))) (if r (get r :metricsMs) nil)))
                    (majorMs (if majorMetrics (nullish (get majorMetrics id) nil) nil))
-                   (minorRes (get results :previousMinor))
-                   (minorMetrics (if minorRes (get minorRes :metricsMs) nil))
-                   (minorMs (if minorMetrics (nullish (get minorMetrics id) nil) nil)))
+                   (minorMetrics (let ((r (get results :previousMinor))) (if r (get r :metricsMs) nil)))
+                   (minorMs (if minorMetrics (nullish (get minorMetrics id) nil) nil))
+                   (anchorMetrics (let ((r (get results :performanceAnchor))) (if r (get r :metricsMs) nil)))
+                   (anchorMs (if anchorMetrics (nullish (get anchorMetrics id) nil) nil)))
               (put comparisons id
                 (js-object
                   :latestVsEmacsLisp (roundRatio emacsMs latestMs)
                   :latestVsPreviousMajor (roundRatio majorMs latestMs)
-                  :latestVsPreviousMinor (roundRatio minorMs latestMs))))
+                  :latestVsPreviousMinor (roundRatio minorMs latestMs)
+                  :latestVsPerformanceAnchor (roundRatio anchorMs latestMs)
+                  :deltaPctVsPreviousMajor (workloadDeltaPct latestMs majorMs)
+                  :deltaPctVsPreviousMinor (workloadDeltaPct latestMs minorMs)
+                  :deltaPctVsPerformanceAnchor (workloadDeltaPct latestMs anchorMs)
+                  :verdictVsPreviousMajor (workloadVerdict latestMs majorMs policy)
+                  :verdictVsPreviousMinor (workloadVerdict latestMs minorMs policy)
+                  :verdictVsPerformanceAnchor (workloadVerdict latestMs anchorMs policy))))
             (setq idx (1+ idx)))
           comparisons))))
+
+  (defun evaluateVersionComparisonAcceptance (results &optional rawPolicy)
+    (let* ((policy (nullish rawPolicy VERSION_COMPARISON_POLICY))
+           (maxGeoRatio (+ 1 (get policy :maxGeometricMeanRegressionRatio)))
+           (latestRes (if results (get results :latest) nil))
+           (latestMetrics (if latestRes (get latestRes :metricsMs) nil))
+           (baselines (js-object)))
+      (js-call VERSION_COMPARISON_BASELINE_DIMENSIONS :forEach
+        (lambda (dimensionId)
+          (let* ((baseRes (if results (get results dimensionId) nil))
+                 (status (if baseRes (get baseRes :status) "absent"))
+                 (baseMetrics (if baseRes (get baseRes :metricsMs) nil)))
+            (if (or (/= status "active") (not latestMetrics) (not baseMetrics))
+              (put baselines dimensionId
+                (js-object
+                  :status status
+                  :verdict (if (= status "active") "incomplete" "absent")
+                  :geometricMeanRatio nil
+                  :geometricMeanDeltaPct nil
+                  :maxAllowedGeometricMeanRatio (roundFourDecimals maxGeoRatio)))
+              (let ((worstVerdict "strict")
+                    (wIdx 0)
+                    (geoRatio (baselineGeometricMeanRatio latestMetrics baseMetrics policy)))
+                (while (< wIdx (js-length VERSION_COMPARISON_WORKLOADS))
+                  (let* ((id (get (aref VERSION_COMPARISON_WORKLOADS wIdx) :id))
+                         (v (workloadVerdict (get latestMetrics id) (get baseMetrics id) policy)))
+                    (cond
+                      ((= v "regressed") (setq worstVerdict "regressed"))
+                      ((and (= v "within-noise-band") (/= worstVerdict "regressed"))
+                       (setq worstVerdict "within-noise-band"))))
+                  (setq wIdx (1+ wIdx)))
+                (when (or (nullish? geoRatio) (> geoRatio maxGeoRatio))
+                  (setq worstVerdict "regressed"))
+                (put baselines dimensionId
+                  (js-object
+                    :status status
+                    :verdict worstVerdict
+                    :geometricMeanRatio (roundFourDecimals geoRatio)
+                    :geometricMeanDeltaPct (if (nullish? geoRatio) nil (roundTwoDecimals (* (- geoRatio 1) 100)))
+                    :maxAllowedGeometricMeanRatio (roundFourDecimals maxGeoRatio))))))))
+      (let ((overall "strict"))
+        (js-call VERSION_COMPARISON_BASELINE_DIMENSIONS :forEach
+          (lambda (dimensionId)
+            (let ((v (get (get baselines dimensionId) :verdict)))
+              (cond
+                ((= v "regressed") (setq overall "regressed"))
+                ((and (= v "within-noise-band") (/= overall "regressed"))
+                 (setq overall "within-noise-band"))))))
+        (js-object
+          :verdict overall
+          :baselines baselines))))
 
   (defun validate-measurement-calibration (result workload dimension)
     (let* ((id (get workload :id))
@@ -381,9 +554,11 @@
     (when (or (not report)
               (/= (get report :format) VERSION_COMPARISON_FORMAT))
       (throw (new globalThis.TypeError "invalid version comparison benchmark report identity")))
+    (when (Object/hasOwn report "policy")
+      (validateVersionComparisonPolicy (get report :policy)))
     (let ((dimIdx 0))
-      (while (< dimIdx (js-length VERSION_COMPARISON_DIMENSIONS))
-        (let* ((dimensionId (aref VERSION_COMPARISON_DIMENSIONS dimIdx))
+      (while (< dimIdx (js-length VERSION_COMPARISON_ALL_DIMENSIONS))
+        (let* ((dimensionId (aref VERSION_COMPARISON_ALL_DIMENSIONS dimIdx))
                (matrixObj (get report :matrix))
                (resultsObj (get report :results))
                (dim (if matrixObj (get matrixObj dimensionId) nil))
@@ -393,8 +568,15 @@
           (let ((status (get dim :status)))
             (unless (and (= (get res :id) dimensionId) (= (get res :status) status))
               (throw (new globalThis.TypeError (str "dimension result identity differs: " dimensionId))))
+            (when (= dimensionId "performanceAnchor")
+              (unless (= (get res :tag) (get dim :tag))
+                (throw (new globalThis.TypeError "performanceAnchor tag mismatch"))))
             (cond
               ((= status "active")
+               (when (= dimensionId "performanceAnchor")
+                 (let ((dedup (get res :deduplicatedFrom)))
+                   (unless (or (nil? dedup) (= dedup "previousMinor") (= dedup "previousMajor"))
+                     (throw (new globalThis.TypeError "invalid performanceAnchor deduplicatedFrom source")))))
                (let ((wIdx 0))
                  (while (< wIdx (js-length VERSION_COMPARISON_WORKLOADS))
                    (let* ((workload (aref VERSION_COMPARISON_WORKLOADS wIdx))
@@ -409,8 +591,8 @@
                      (validate-measurement-calibration res workload dimensionId)
                      ;; Every active dimension owns complete evidence. A
                      ;; deduplicated prior version receives it through the
-                     ;; existing previousMinor copy; only absent dimensions
-                     ;; have no measurements.
+                     ;; existing previousMinor/previousMajor copy; only absent
+                     ;; dimensions have no measurements.
                      (let* ((table (get res :samplesMs))
                             (samples (if (and (not (nullish? table)) (= (value-type table) "object"))
                                        (get table wId) nil))
@@ -456,22 +638,48 @@
 
   (defun validateVersionComparisonAcceptance (report)
     (validateVersionComparisonReport report)
-    (let ((failures (js-array)) (index 0)
-          (results (get report :results)))
+    (when (Object/hasOwn report "policy")
+      (unless (isDeepStrictEqual (get report :policy) VERSION_COMPARISON_POLICY)
+        (throw (new globalThis.TypeError "report policy does not match canonical repository performance policy"))))
+    (let* ((policy VERSION_COMPARISON_POLICY)
+           (relTol (get policy :maxWorkloadRegressionRatio))
+           (absFloor (get policy :absoluteNoiseFloorMs))
+           (maxGeoRatio (+ 1 (get policy :maxGeometricMeanRegressionRatio)))
+           (failures (js-array))
+           (results (get report :results))
+           (latestMetrics (get (get results :latest) :metricsMs))
+           (emacsMetrics (get (get results :emacsLisp) :metricsMs))
+           (index 0))
       (while (< index (js-length VERSION_COMPARISON_WORKLOADS))
         (let* ((workload (aref VERSION_COMPARISON_WORKLOADS index))
                (id (get workload :id))
-               (latest (get (get (get results :latest) :metricsMs) id))
-               (emacs (get (get (get results :emacsLisp) :metricsMs) id)))
+               (latest (get latestMetrics id))
+               (emacs (get emacsMetrics id)))
+          ;; Layer 1: strict zero-tolerance outperformance over native Emacs Lisp.
           (unless (< latest emacs)
             (js-call failures :push (str id ": latest " latest "ms does not outperform native Emacs Lisp " emacs "ms")))
-          (js-call (js-array "previousMajor" "previousMinor") :forEach
+          ;; Layer 2: per-workload noise cap + sub-nanosecond floor against prior & pinned anchor baselines.
+          (js-call VERSION_COMPARISON_BASELINE_DIMENSIONS :forEach
             (lambda (dimension)
               (let ((baseline (get results dimension)))
-                (when (and (= (get baseline :status) "active")
-                           (> latest (get (get baseline :metricsMs) id)))
-                  (js-call failures :push (str id ": latest " latest "ms regresses against " dimension " " (get (get baseline :metricsMs) id) "ms")))))))
+                (when (= (get baseline :status) "active")
+                  (let* ((baseVal (get (get baseline :metricsMs) id))
+                         (limit (workloadRegressionLimit baseVal policy)))
+                    (when (> latest limit)
+                      (js-call failures :push
+                        (str id ": latest " latest "ms regresses against " dimension " " baseVal "ms (limit " limit "ms)")))))))))
         (setq index (1+ index)))
+      ;; Layer 3: shifted geometric mean drift guard across all workloads.
+      (js-call VERSION_COMPARISON_BASELINE_DIMENSIONS :forEach
+        (lambda (dimension)
+          (let ((baseline (get results dimension)))
+            (when (= (get baseline :status) "active")
+              (let ((geoRatio (baselineGeometricMeanRatio latestMetrics (get baseline :metricsMs) policy)))
+                (when (or (nullish? geoRatio) (> geoRatio maxGeoRatio))
+                  (js-call failures :push
+                    (str "overall geometric mean ratio "
+                         (if (nullish? geoRatio) "invalid" (roundFourDecimals geoRatio))
+                         " regresses against " dimension " (limit " (roundFourDecimals maxGeoRatio) ")"))))))))
       (when (> (js-length failures) 0)
         (let ((error (new globalThis.Error (str "release performance acceptance failed\n"
                        (js-call failures :join "\n")))))
@@ -479,13 +687,29 @@
           (throw error)))
       report))
 
+  (defun copy-deduplicated-dimension (matrixDim sourceRes sourceName)
+    (let ((copied
+            (Object/assign (js-object) matrixDim
+              (js-object
+                :deduplicatedFrom sourceName
+                :status (get sourceRes :status)
+                :metricsMs (if (eq (get sourceRes :metricsMs) nil) nil
+                  (Object/assign (js-object) (get sourceRes :metricsMs)))))))
+      (when (Object/hasOwn sourceRes "samplesMs")
+        (put copied :samplesMs (get sourceRes :samplesMs)))
+      (when (Object/hasOwn sourceRes "calibration")
+        (put copied :calibration (get sourceRes :calibration)))
+      copied))
+
   (defasync runVersionComparisonBenchmark (&optional rawOptions)
     (let* ((options (nullish rawOptions (js-object)))
            (targetRoot (js-call path :resolve (nullish (get options :root) projectDirectory)))
            (pkg (JSON/parse (await (readFile (js-call path :join targetRoot "package.json") "utf8"))))
            (currentVersion (nullish (get options :currentVersion) (get pkg :version)))
+           (anchorTag (nullish (get options :anchorTag) (get VERSION_COMPARISON_POLICY :anchorTag)))
+           (hasReleasedOverride (not (eq (get options :releasedTags) undefined)))
            (releasedTags
-             (if (not (eq (get options :releasedTags) undefined))
+             (if hasReleasedOverride
                (get options :releasedTags)
                (await (discoverReleasedTags targetRoot))))
            (emacsVersion
@@ -496,12 +720,17 @@
                      (js-object
                        :currentVersion currentVersion
                        :releasedTags releasedTags
+                       :anchorTag anchorTag
                        :emacsVersion emacsVersion)))
            (measureEmacs (nullish (get options :measureEmacsLisp) defaultMeasureEmacsLisp))
            (measureTarget
              (nullish (get options :measureEliscriptTarget)
                (lambda (target) (defaultMeasureEliscriptTarget target targetRoot))))
            (results (js-object)) (failures (js-array)))
+      (when (and (not hasReleasedOverride)
+                 (> (compareSemver (parseSemver currentVersion) (parseSemver anchorTag)) 0)
+                 (/= (get (get matrix :performanceAnchor) :status) "active"))
+        (throw (new globalThis.Error (str "pinned performance anchor tag " anchorTag " is missing from git tags"))))
       (put results :emacsLisp
         (await (measure-comparison-dimension (get matrix :emacsLisp) measureEmacs failures)))
       (if (= (get (get matrix :previousMinor) :status) "active")
@@ -513,25 +742,29 @@
       (if (= (get (get matrix :previousMajor) :status) "active")
         (if (get (get matrix :previousMajor) :sameAsPreviousMinor)
           (put results :previousMajor
-            (Object/assign (js-object) (get matrix :previousMajor)
-              (js-object
-                :deduplicatedFrom "previousMinor"
-                :status (get (get results :previousMinor) :status)
-                :metricsMs (if (eq (get (get results :previousMinor) :metricsMs) nil) nil
-                  (Object/assign (js-object) (get (get results :previousMinor) :metricsMs))))))
+            (copy-deduplicated-dimension (get matrix :previousMajor) (get results :previousMinor) "previousMinor"))
           (put results :previousMajor
             (await (measure-comparison-dimension (get matrix :previousMajor) measureTarget failures))))
         (put results :previousMajor
           (Object/assign (js-object) (get matrix :previousMajor)
             (js-object :deduplicatedFrom nil :metricsMs nil))))
+      (let ((anchorDim (get matrix :performanceAnchor)))
+        (if (= (get anchorDim :status) "active")
+          (cond
+            ((get anchorDim :sameAsPreviousMinor)
+             (put results :performanceAnchor
+               (copy-deduplicated-dimension anchorDim (get results :previousMinor) "previousMinor")))
+            ((get anchorDim :sameAsPreviousMajor)
+             (put results :performanceAnchor
+               (copy-deduplicated-dimension anchorDim (get results :previousMajor) "previousMajor")))
+            (t
+             (put results :performanceAnchor
+               (await (measure-comparison-dimension anchorDim measureTarget failures)))))
+          (put results :performanceAnchor
+            (Object/assign (js-object) anchorDim
+              (js-object :deduplicatedFrom nil :metricsMs nil)))))
       (put results :latest
         (await (measure-comparison-dimension (get matrix :latest) measureTarget failures)))
-      (when (and (get (get matrix :previousMajor) :sameAsPreviousMinor)
-                 (Object/hasOwn (get results :previousMinor) "samplesMs"))
-        (put (get results :previousMajor) :samplesMs (get (get results :previousMinor) :samplesMs)))
-      (when (and (get (get matrix :previousMajor) :sameAsPreviousMinor)
-                 (Object/hasOwn (get results :previousMinor) "calibration"))
-        (put (get results :previousMajor) :calibration (get (get results :previousMinor) :calibration)))
       (when (> (js-length failures) 0)
         (let ((error (new globalThis.AggregateError
                 (js-call failures :map (lambda (failure) (get failure :error)))
@@ -549,10 +782,12 @@
                         :operatingSystem (str (js-call os :type) " " (js-call os :release))
                         :bunVersion (get globalThis.Bun :version)
                         :emacsVersion emacsVersion)
+                :policy VERSION_COMPARISON_POLICY
                 :matrix matrix
                 :workloads VERSION_COMPARISON_WORKLOADS
                 :results results
-                :comparisons (buildSpeedupComparisons results))))
+                :comparisons (buildSpeedupComparisons results VERSION_COMPARISON_POLICY)
+                :acceptance (evaluateVersionComparisonAcceptance results VERSION_COMPARISON_POLICY))))
         (validateVersionComparisonReport report))))
 
   (defun formatMs (value)
@@ -566,6 +801,21 @@
     (if (or (eq ratio nil) (eq ratio undefined))
       "N/A"
       (str (js-call ratio :toFixed 2) "x")))
+
+  (defun formatDeltaWithVerdict (deltaPct verdict)
+    (if (or (eq deltaPct nil) (eq deltaPct undefined))
+      "N/A"
+      (let ((sign (if (> deltaPct 0) "+" "")))
+        (str sign (js-call deltaPct :toFixed 2) "% / `" (nullish verdict "unknown") "`"))))
+
+  (defun formatBaselineSummaryCell (baseEntry)
+    (if (or (not baseEntry) (= (get baseEntry :status) "absent"))
+      "N/A (`absent`)"
+      (let* ((geoRatio (get baseEntry :geometricMeanRatio))
+             (deltaPct (get baseEntry :geometricMeanDeltaPct))
+             (sign (if (and (not (nullish? deltaPct)) (> deltaPct 0)) "+" "")))
+        (str (if (nullish? geoRatio) "N/A" (js-call geoRatio :toFixed 4))
+             " (" sign (if (nullish? deltaPct) "N/A" (js-call deltaPct :toFixed 2)) "% / `" (get baseEntry :verdict) "`)"))))
 
   (defun dimensionHeader (dim)
     (let ((id (get dim :id))
@@ -584,6 +834,10 @@
          (if (= status "absent")
            "3. 上一个最近的小版本 (首个版本 / N/A)"
            (str "3. 上一个最近的小版本 (" tag ")")))
+        ((= id "performanceAnchor")
+         (if (= status "absent")
+           (str "5. 高水位性能锚点 (" tag ", absent)")
+           (str "5. 高水位性能锚点 (" tag ")")))
         (t
          (str "4. 最新版 (" tag ")")))))
 
@@ -592,10 +846,13 @@
     (let* ((matrix (get report :matrix))
            (results (get report :results))
            (comparisons (get report :comparisons))
+           (policy (nullish (get report :policy) VERSION_COMPARISON_POLICY))
+           (acceptance (nullish (get report :acceptance) (evaluateVersionComparisonAcceptance results policy)))
            (host (get report :host))
            (emacsDim (get matrix :emacsLisp))
            (majorDim (get matrix :previousMajor))
            (minorDim (get matrix :previousMinor))
+           (anchorDim (get matrix :performanceAnchor))
            (latestDim (get matrix :latest))
            (majorReasonText
              (if (= (get majorDim :status) "absent")
@@ -607,12 +864,26 @@
              (if (= (get minorDim :status) "absent")
                "当前为首个版本，无上一小版本 (`initial-release`)"
                "已解析最近上一发布版本"))
+           (anchorReasonText
+             (cond
+               ((= (get anchorDim :status) "absent")
+                (str "锚点尚处于历史前序或缺席 (`" (get anchorDim :reason) "`)"))
+               ((get anchorDim :sameAsPreviousMinor)
+                "与上一个最近的小版本相同，复用采样结果 (`same-as-previous-minor`)")
+               ((get anchorDim :sameAsPreviousMajor)
+                "与上一个大版本相同，复用采样结果 (`same-as-previous-major`)")
+               (t "固定单向高水位防累积倒退锚点 (`pinned-high-water-anchor`)")))
+           (baseMap (get acceptance :baselines))
            (lines
              (js-array
                "# Eliscript 四维版本与原生 Emacs Lisp 性能对比报告"
                ""
                (str "- **生成时间**: `" (get report :generatedAt) "`")
                (str "- **运行环境**: `" (get host :operatingSystem) " (" (get host :platform) "/" (get host :architecture) ")`, Bun `" (get host :bunVersion) "`, Emacs `" (get host :emacsVersion) "`")
+               (str "- **三层防累积门禁策略**: 锚点 `" (get policy :anchorTag) "` | 单项容差 `<= baseline * (1 + " (* (get policy :maxWorkloadRegressionRatio) 100) "%) + " (get policy :absoluteNoiseFloorMs) " ms` | 几何均值上限 `<= +" (* (get policy :maxGeometricMeanRegressionRatio) 100) "%` | 综合判定 `" (get acceptance :verdict) "`")
+               (str "- **整体几何均值漂移倍率**: `previousMinor`: " (formatBaselineSummaryCell (get baseMap :previousMinor))
+                    " | `previousMajor`: " (formatBaselineSummaryCell (get baseMap :previousMajor))
+                    " | `performanceAnchor (" (get anchorDim :tag) ")`: " (formatBaselineSummaryCell (get baseMap :performanceAnchor)))
                ""
                "## 对比维度状态"
                ""
@@ -622,11 +893,12 @@
                (str "| **2. 上一个大版本** | `" (get majorDim :status) "` | `" (nullish (get majorDim :tag) "N/A") "` | " majorReasonText " |")
                (str "| **3. 上一个最近的小版本** | `" (get minorDim :status) "` | `" (nullish (get minorDim :tag) "N/A") "` | " minorReasonText " |")
                (str "| **4. 最新版** | `" (get latestDim :status) "` | `" (get latestDim :tag) "` | 当前工作区最新版本 |")
+               (str "| **5. 高水位性能锚点 (`performanceAnchor`)** | `" (get anchorDim :status) "` | `" (nullish (get anchorDim :tag) "N/A") "` | " anchorReasonText " |")
                ""
                "## 基准工作负载四维耗时与加速比"
                ""
-               (str "| 工作负载 | " (dimensionHeader emacsDim) " | " (dimensionHeader majorDim) " | " (dimensionHeader minorDim) " | " (dimensionHeader latestDim) " | 最新版 vs Emacs Lisp | 最新版 vs 上一大版本 | 最新版 vs 上一小版本 |")
-               "| --- | --- | --- | --- | --- | --- | --- | --- |"))
+               (str "| 工作负载 | " (dimensionHeader emacsDim) " | " (dimensionHeader majorDim) " | " (dimensionHeader minorDim) " | " (dimensionHeader anchorDim) " | " (dimensionHeader latestDim) " | 最新版 vs Emacs Lisp | 最新版 vs 上一大版本 | 最新版 vs 上一小版本 (变化 / 判定) | 最新版 vs 性能锚点 (变化 / 判定) |")
+               "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"))
            (wIdx 0))
       (while (< wIdx (js-length VERSION_COMPARISON_WORKLOADS))
         (let* ((workload (aref VERSION_COMPARISON_WORKLOADS wIdx))
@@ -634,28 +906,34 @@
                (elMetrics (get (get results :emacsLisp) :metricsMs))
                (majMetrics (get (get results :previousMajor) :metricsMs))
                (minMetrics (get (get results :previousMinor) :metricsMs))
+               (ancMetrics (get (get results :performanceAnchor) :metricsMs))
                (latMetrics (get (get results :latest) :metricsMs))
                (elMs (if elMetrics (nullish (get elMetrics id) nil) nil))
                (majMs (if majMetrics (nullish (get majMetrics id) nil) nil))
                (minMs (if minMetrics (nullish (get minMetrics id) nil) nil))
+               (ancMs (if ancMetrics (nullish (get ancMetrics id) nil) nil))
                (latMs (if latMetrics (nullish (get latMetrics id) nil) nil))
                (cmp (nullish (get comparisons id) (js-object))))
           (js-call lines :push
             (str "| **" (get workload :label) "** | "
                  (formatMs elMs) " | "
                  (formatMs majMs) " | "
-                 (formatMs minMs) " | **"
+                 (formatMs minMs) " | "
+                 (formatMs ancMs) " | **"
                  (formatMs latMs) "** | **"
                  (formatRatio (get cmp :latestVsEmacsLisp)) "** | "
                  (formatRatio (get cmp :latestVsPreviousMajor)) " | **"
-                 (formatRatio (get cmp :latestVsPreviousMinor)) "** |")))
+                 (formatRatio (get cmp :latestVsPreviousMinor)) "** ("
+                 (formatDeltaWithVerdict (get cmp :deltaPctVsPreviousMinor) (get cmp :verdictVsPreviousMinor)) ") | **"
+                 (formatRatio (get cmp :latestVsPerformanceAnchor)) "** ("
+                 (formatDeltaWithVerdict (get cmp :deltaPctVsPerformanceAnchor) (get cmp :verdictVsPerformanceAnchor)) ") |")))
         (setq wIdx (1+ wIdx)))
       (js-call lines :push "")
-      (js-call lines :push "All raw samples are retained in acquisition order to diagnose timing variation. Both drivers calibrate batches to at least 1ms before collecting samples. Overlapping ranges do not waive a slower median: every latest median must improve over Emacs and must not regress against an active prior version.")
+      (js-call lines :push "All raw samples are retained in acquisition order to diagnose timing variation. Both drivers calibrate batches to at least 1ms before collecting samples. Overlapping ranges do not waive a regression beyond policy bounds: latest must strictly beat Emacs Lisp, keep every workload within +3.0% + 0.05ns, and keep the shifted geometric mean within +1.5% across active priors and pinned performanceAnchor.")
       (js-call lines :push "")
       (js-call lines :push "| Dimension | Workload | Samples (ms per operation, acquisition order) |")
       (js-call lines :push "| --- | --- | --- |")
-      (js-call VERSION_COMPARISON_DIMENSIONS :forEach
+      (js-call VERSION_COMPARISON_ALL_DIMENSIONS :forEach
         (lambda (dimension)
           (let ((result (get results dimension)))
             (when (and (= (get result :status) "active") (Object/hasOwn result "samplesMs"))
@@ -664,11 +942,11 @@
                   (let* ((id (get workload :id)) (samples (get (get result :samplesMs) id)))
                     (js-call lines :push (str "| " dimension " | " id " | " (js-call samples :join ", ") " |")))))))))
       (js-call lines :push "")
-      (when (js-call VERSION_COMPARISON_DIMENSIONS :some
+      (when (js-call VERSION_COMPARISON_ALL_DIMENSIONS :some
         (lambda (dimension) (Object/hasOwn (get results dimension) "calibration")))
         (js-call lines :push "| Dimension | Workload | Minimum calls | Calls per batch | Calibration batches (ms) |")
         (js-call lines :push "| --- | --- | --- | --- | --- |")
-        (js-call VERSION_COMPARISON_DIMENSIONS :forEach
+        (js-call VERSION_COMPARISON_ALL_DIMENSIONS :forEach
           (lambda (dimension)
             (let ((result (get results dimension)))
               (when (and (= (get result :status) "active") (Object/hasOwn result "calibration"))
@@ -686,6 +964,10 @@
     (let* ((matrix (get report :matrix))
            (results (get report :results))
            (comparisons (get report :comparisons))
+           (policy (nullish (get report :policy) VERSION_COMPARISON_POLICY))
+           (acceptance (nullish (get report :acceptance) (evaluateVersionComparisonAcceptance results policy)))
+           (baseMap (get acceptance :baselines))
+           (anchorDim (get matrix :performanceAnchor))
            (version (get (get matrix :latest) :version))
            (mdFile (str "eliscript-" version "-benchmark-report.md"))
            (jsonFile (str "eliscript-" version "-benchmark-report.json"))
@@ -693,11 +975,12 @@
              (js-array
                "## 测试与四维性能基准摘要"
                ""
-               (str "- **对比维度**: `Emacs " (get (get matrix :emacsLisp) :version) "` (当前最新版) | 上一个大版本: `" (nullish (get (get matrix :previousMajor) :tag) "N/A (尚无上一大版本)") "` | 上一个最近的小版本: `" (nullish (get (get matrix :previousMinor) :tag) "N/A (首个版本)") "` | 最新版: `" (get (get matrix :latest) :tag) "`")
+               (str "- **对比维度**: `Emacs " (get (get matrix :emacsLisp) :version) "` (当前最新版) | 上一大版本: `" (nullish (get (get matrix :previousMajor) :tag) "N/A (尚无上一大版本)") "` | 上一小版本: `" (nullish (get (get matrix :previousMinor) :tag) "N/A (首个版本)") "` | 高水位性能锚点 (`performanceAnchor`): `" (nullish (get anchorDim :tag) "N/A") "` | 最新版: `" (get (get matrix :latest) :tag) "`")
+               (str "- **防累积门禁与几何均值**: 单项上限 `<= +3.0% + 0.05ns`，几何均值上限 `<= +1.5%`，综合判定 `" (get acceptance :verdict) "` | vs `previousMinor`: " (formatBaselineSummaryCell (get baseMap :previousMinor)) " | vs `performanceAnchor`: " (formatBaselineSummaryCell (get baseMap :performanceAnchor)))
                (str "- **完整测试与基准报告附件**: 详见 Release 附件 `" mdFile "` 与 `" jsonFile "`")
                ""
-               "| 基准工作负载 | 最新版耗时 | vs Emacs Lisp | vs 上一大版本 | vs 上一小版本 |"
-               "| --- | --- | --- | --- | --- |"))
+               "| 基准工作负载 | 最新版耗时 | vs Emacs Lisp | vs 上一大版本 | vs 上一小版本 (变化 / 判定) | vs 性能锚点 (变化 / 判定) |"
+               "| --- | --- | --- | --- | --- | --- |"))
            (wIdx 0))
       (while (< wIdx (js-length VERSION_COMPARISON_WORKLOADS))
         (let* ((workload (aref VERSION_COMPARISON_WORKLOADS wIdx))
@@ -710,7 +993,10 @@
                  (formatMs latMs) "** | **"
                  (formatRatio (get cmp :latestVsEmacsLisp)) "** | "
                  (formatRatio (get cmp :latestVsPreviousMajor)) " | **"
-                 (formatRatio (get cmp :latestVsPreviousMinor)) "** |")))
+                 (formatRatio (get cmp :latestVsPreviousMinor)) "** ("
+                 (formatDeltaWithVerdict (get cmp :deltaPctVsPreviousMinor) (get cmp :verdictVsPreviousMinor)) ") | **"
+                 (formatRatio (get cmp :latestVsPerformanceAnchor)) "** ("
+                 (formatDeltaWithVerdict (get cmp :deltaPctVsPerformanceAnchor) (get cmp :verdictVsPerformanceAnchor)) ") |")))
         (setq wIdx (1+ wIdx)))
       (js-call lines :push "")
       (js-call lines :join "\n")))
@@ -843,6 +1129,7 @@
     VERSION_COMPARISON_FORMAT
     VERSION_COMPARISON_DIMENSIONS
     VERSION_COMPARISON_WORKLOADS
+    VERSION_COMPARISON_POLICY
     parseSemver
     compareSemver
     resolveVersionComparisonMatrix
@@ -851,6 +1138,7 @@
     defaultMeasureEmacsLisp
     measureEliscriptDirectory
     defaultMeasureEliscriptTarget
+    evaluateVersionComparisonAcceptance
     validateVersionComparisonReport
     validateVersionComparisonAcceptance
     runVersionComparisonBenchmark

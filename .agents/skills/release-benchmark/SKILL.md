@@ -11,11 +11,15 @@ description: 执行 Eliscript 常态化四维版本与原生 Emacs Lisp 性能�
 
 工具入口：`tools/performance/version-comparison.eli`（编译产物 `tools/performance/version-comparison.mjs`，脚本命令 `bun run benchmark:version-comparison`）。
 
-### 四个固定对比维度 (`VERSION_COMPARISON_DIMENSIONS`)
-1. **`emacsLisp`（Emacs Lisp）**：只考虑当前宿主最新版 Emacs Lisp（`emacs --batch -Q`），不回溯历史版本。
+### 四个固定对比维度 (`VERSION_COMPARISON_DIMENSIONS`)与高水位防累积锚点 (`performanceAnchor`)
+1. **`emacsLisp`（Emacs Lisp）**：只考虑当前宿主最新版 Emacs Lisp（`emacs --batch -Q`），不回溯历史版本；`latest < emacsLisp` 维持严格零容差。
 2. **`previousMajor`（上一个大版本）**：小于当前主版本号（`major < latest.major`）的最高已发布版本（例如当前为 `1.2.0` 时对应 `0.x.y` 的最高版本）。
 3. **`previousMinor`（上一个最近的小版本）**：严格小于当前版本（`< latest`）的最近一个已发布版本（例如当前为 `0.0.4` 时对应 `v0.0.3`）。
 4. **`latest`（最新版）**：当前工作区版本（`package.json` 的 `version`）。
+5. **三层防累积缓慢倒退（anti-creep）门禁**（由 `tools/performance/version-comparison-policy.json` 钉住）：
+   - 固定单向棘轮高水位锚点 `performanceAnchor`（当前钉住 `v0.1.4`，仅当新版本全量严格优于当前锚点并显式更新策略文件时单向前推，若与 `previousMinor`/`previousMajor` 相同则复用采样 `deduplicatedFrom`）；
+   - 对 `previousMinor`、`previousMajor` 与 `performanceAnchor` 统一要求单项 `latest <= baseline * (1 + 0.03) + 5e-8`（`+3%` 相对容差 + `0.05ns` 亚纳秒底噪）；
+   - 全量工作负载偏移几何均值倍率 `<= 1.015`（`+1.5%`，按 `(latest + 5e-8) / (baseline + 5e-8)` 计算）。
 
 ### 四类边界情况处理
 1. **上一个大版本不存在**：当处于 `0.x.y` 系列或尚无更早大版本 tag 时，`previousMajor` 状态为 `absent`（`reason: "no-prior-major-release"`），表格中输出 `N/A`。
