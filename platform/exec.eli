@@ -1,5 +1,5 @@
 (module platform.exec
-  (import "node:child_process" spawn spawnSync)
+  (import "node:child_process" :as child-proc)
   (import "node:fs" createWriteStream)
   (import "../runtime/core/collection.mjs" :as Collection)
   (import "../runtime/core/identifier.mjs" isKeyword keyword qualifiedIdentifierName)
@@ -7,6 +7,7 @@
 
   (defconst DEFAULT_TIMEOUT_MS 30000)
   (defconst DEFAULT_MAX_BUFFER 10485760)
+  (defconst text-encoder (new globalThis/TextEncoder))
   (defconst text-decoder (new globalThis/TextDecoder "utf-8"))
 
   (defun truthy? (v)
@@ -69,23 +70,79 @@
     (let ((extra (get opts "env"))
           (replace (truthy? (get opts "replace-env"))))
       (if (or (nil? extra) (undefined? extra))
-          (if replace (js-object) (get globalThis/process :env))
+          (if replace (js-object) (Object/assign (js-object) (get globalThis/process :env)))
         (let ((base (if replace (js-object) (Object/assign (js-object) (get globalThis/process :env)))))
           (cond
             ((Collection/isMap extra)
              (Collection/reduceKV extra
                (lambda (acc k v)
                  (let ((key-str (if (isKeyword k) (qualifiedIdentifierName k) (str k))))
-                   (if (nil? v)
-                       (put acc key-str undefined)
+                   (if (or (nil? v) (undefined? v))
+                       (Reflect/deleteProperty acc key-str)
                      (put acc key-str (str v))))
                  acc)
                base))
             ((= (value-type extra) "object")
-             (Object/assign base extra))
+             (let ((keys (Object/keys extra)) (idx 0))
+               (while (< idx (js-length keys))
+                 (let* ((k (aref keys idx))
+                        (v (aref extra k)))
+                   (if (or (nil? v) (undefined? v))
+                       (Reflect/deleteProperty base k)
+                     (put base k (str v))))
+                 (setq idx (1+ idx))))
+             base)
             (t
              (throw (new globalThis/TypeError "exec :env must be a persistent Map"))))
           base))))
+
+  (defun normalize-stdio-item (v)
+    (cond
+      ((isKeyword v) (qualifiedIdentifierName v))
+      ((or (= (value-type v) "string") (Number/isSafeInteger v)) v)
+      (t (throw (new globalThis/TypeError "exec :stdio entries must be :pipe, :inherit, :ignore, or an fd")))))
+
+  (defun resolve-stdio (opts fallback)
+    (let ((raw (get opts "stdio")))
+      (cond
+        ((or (nil? raw) (undefined? raw)) fallback)
+        ((or (globalThis/Array.isArray raw) (Collection/isSeqable raw))
+         (let ((items (js-array)))
+           (if (globalThis/Array.isArray raw)
+               (let ((i 0))
+                 (while (< i (js-length raw))
+                   (js-call items :push (normalize-stdio-item (aref raw i)))
+                   (setq i (1+ i))))
+             (Collection/reduce raw
+               (lambda (acc item)
+                 (js-call acc :push (normalize-stdio-item item))
+                 acc)
+               items))
+           items))
+        (t (normalize-stdio-item raw)))))
+
+  (defun resolve-kill-signal (opts default-sig)
+    (let ((raw (get opts "kill-signal")))
+      (cond
+        ((or (nil? raw) (undefined? raw)) default-sig)
+        ((isKeyword raw) (qualifiedIdentifierName raw))
+        ((or (= (value-type raw) "string") (Number/isSafeInteger raw)) raw)
+        (t (throw (new globalThis/TypeError "exec :kill-signal must be a string, keyword, or integer"))))))
+
+  (defun normalize-stdin-data (raw label)
+    (cond
+      ((= (value-type raw) "string") (js-call text-encoder :encode raw))
+      ((js* "raw instanceof globalThis.Uint8Array") raw)
+      (t (throw (new globalThis/TypeError (str label " expects a string or Uint8Array"))))))
+
+  (defun kill-target-process (pid child sig detached)
+    (when (and detached
+               (Number/isSafeInteger pid)
+               (> pid 0)
+               (/= (get globalThis/process :platform) "win32"))
+      (try (js-call globalThis/process :kill (- pid) sig) (catch _e nil)))
+    (when child
+      (try (js-call child :kill sig) (catch _e nil))))
 
   (defun to-uint8 (buf)
     (cond
@@ -110,10 +167,10 @@
         bytes
       (js-call text-decoder :decode bytes)))
 
-  (defun resolve-encoding (opts)
+  (defun resolve-encoding (opts default-enc)
     (let ((enc (get opts "encoding")))
       (cond
-        ((or (nil? enc) (undefined? enc)) "utf8")
+        ((or (nil? enc) (undefined? enc)) default-enc)
         ((or (= enc "utf8") (= enc "bytes")) enc)
         ((and (isKeyword enc) (or (= (qualifiedIdentifierName enc) "utf8") (= (qualifiedIdentifierName enc) "bytes")))
          (qualifiedIdentifierName enc))
@@ -124,43 +181,63 @@
       (throw (new globalThis/TypeError "exec-sync expects a non-empty program string")))
     (let* ((js-args (normalize-args args))
            (opts (normalize-options opt-args))
-           (encoding (resolve-encoding opts))
+           (encoding (resolve-encoding opts "utf8"))
            (timeout-ms (let ((tval (get opts "timeout-ms")))
                          (if (or (nil? tval) (undefined? tval)) DEFAULT_TIMEOUT_MS tval)))
            (max-buffer (let ((mval (get opts "max-buffer")))
                          (if (or (nil? mval) (undefined? mval)) DEFAULT_MAX_BUFFER mval)))
+           (kill-signal (resolve-kill-signal opts "SIGTERM"))
+           (detached (truthy? (get opts "detached")))
            (spawn-opts (js-object
                          :encoding "buffer"
                          :timeout timeout-ms
                          :maxBuffer max-buffer
+                         :killSignal kill-signal
                          :env (build-env opts))))
+      (when (and (not (nil? (get opts "stdio"))) (not (undefined? (get opts "stdio"))))
+        (put spawn-opts :stdio (resolve-stdio opts "pipe")))
+      (when detached
+        (put spawn-opts :detached t))
       (when (= (value-type (get opts "cwd")) "string")
         (put spawn-opts :cwd (get opts "cwd")))
-      (when (not (undefined? (get opts "stdin")))
-        (put spawn-opts :input (get opts "stdin")))
-      (let* ((res (spawnSync program js-args spawn-opts))
+      (when (and (not (undefined? (get opts "stdin"))) (not (nil? (get opts "stdin"))))
+        (put spawn-opts :input (normalize-stdin-data (get opts "stdin") "exec :stdin")))
+      (let* ((started-ns (js-call (get globalThis/process :hrtime) :bigint))
+             (res (js-call child-proc :spawnSync program js-args spawn-opts))
+             (elapsed-ns (- (js-call (get globalThis/process :hrtime) :bigint) started-ns))
              (err (get res :error))
-             (timed-out (and (not (nullish? err)) (= (get err :code) "ETIMEDOUT")))
+             (err-code (if (and (not (nullish? err)) (not (nullish? (get err :code))))
+                           (get err :code)
+                         nil))
+             (timed-out (= err-code "ETIMEDOUT"))
              (exit-code (let ((s (get res :status))) (if (nullish? s) nil s)))
              (sig (let ((s (get res :signal))) (if (nullish? s) nil s)))
              (err-msg (if (not (nullish? err)) (get err :message) nil))
              (ok (and (= exit-code 0) (nullish? sig) (nullish? err)))
-             (stdout-val (format-output (to-uint8 (get res :stdout)) encoding))
-             (stderr-val (format-output (to-uint8 (get res :stderr)) encoding))
-             (record (js-call PersistentHashMap :from
-                       (js-array
-                         (js-array (keyword "exit") exit-code)
-                         (js-array (keyword "signal") sig)
-                         (js-array (keyword "stdout") stdout-val)
-                         (js-array (keyword "stderr") stderr-val)
-                         (js-array (keyword "ok?") ok)
-                         (js-array (keyword "timed-out?") timed-out)
-                         (js-array (keyword "error") err-msg)))))
-        (when (and (truthy? (get opts "check")) (not ok))
-          (throw (new globalThis/Error
-            (str "command failed (" program ", exit=" exit-code ", signal=" sig "): "
-                 (or err-msg (if (= (value-type stderr-val) "string") stderr-val ""))))))
-        record)))
+             (out-u8 (to-uint8 (get res :stdout)))
+             (err-u8 (to-uint8 (get res :stderr)))
+             (stdout-val (format-output out-u8 encoding))
+             (stderr-val (format-output err-u8 encoding)))
+        (when (and detached timed-out (Number/isSafeInteger (get res :pid)) (> (get res :pid) 0))
+          (kill-target-process (get res :pid) nil "SIGKILL" t))
+        (let ((record (js-call PersistentHashMap :from
+                        (js-array
+                          (js-array (keyword "exit") exit-code)
+                          (js-array (keyword "signal") sig)
+                          (js-array (keyword "stdout") stdout-val)
+                          (js-array (keyword "stderr") stderr-val)
+                          (js-array (keyword "stdout-bytes") (get out-u8 :byteLength))
+                          (js-array (keyword "stderr-bytes") (get err-u8 :byteLength))
+                          (js-array (keyword "ok?") ok)
+                          (js-array (keyword "timed-out?") timed-out)
+                          (js-array (keyword "error") err-msg)
+                          (js-array (keyword "error-code") err-code)
+                          (js-array (keyword "elapsed-ns") elapsed-ns)))))
+          (when (and (truthy? (get opts "check")) (not ok))
+            (throw (new globalThis/Error
+              (str "command failed (" program ", exit=" exit-code ", signal=" sig "): "
+                   (or err-msg (if (= (value-type stderr-val) "string") stderr-val ""))))))
+          record))))
 
   (defun close-stream (stream)
     (when stream
@@ -178,32 +255,39 @@
       (throw (new globalThis/TypeError "exec-bounded expects a non-empty program string")))
     (let* ((js-args (normalize-args args))
            (opts (normalize-options opt-args))
-           (encoding (resolve-encoding opts))
+           (encoding (resolve-encoding opts "utf8"))
            (timeout-ms (let ((v (get opts "timeout-ms"))) (if (or (nil? v) (undefined? v)) DEFAULT_TIMEOUT_MS v)))
            (max-out (let ((v (get opts "max-stdout-bytes"))) (if (or (nil? v) (undefined? v)) DEFAULT_MAX_BUFFER v)))
            (max-err (let ((v (get opts "max-stderr-bytes"))) (if (or (nil? v) (undefined? v)) DEFAULT_MAX_BUFFER v)))
            (out-file (get opts "stdout-file"))
            (err-file (get opts "stderr-file"))
+           (kill-signal (resolve-kill-signal opts "SIGKILL"))
+           (detached (truthy? (get opts "detached")))
+           (stdio-val (resolve-stdio opts (js-array "pipe" "pipe" "pipe")))
            (check (truthy? (get opts "check")))
-           (spawn-opts (js-object :env (build-env opts) :stdio (js-array "pipe" "pipe" "pipe"))))
+           (spawn-opts (js-object :env (build-env opts) :stdio stdio-val)))
+      (when detached
+        (put spawn-opts :detached t))
       (when (= (value-type (get opts "cwd")) "string")
         (put spawn-opts :cwd (get opts "cwd")))
       (new globalThis/Promise
         (lambda (resolve-cb reject-cb)
-          (let ((out-chunks (js-array))
-                (err-chunks (js-array))
-                (out-bytes 0)
-                (err-bytes 0)
-                (out-stream (when (= (value-type out-file) "string") (createWriteStream out-file)))
-                (err-stream (when (= (value-type err-file) "string") (createWriteStream err-file)))
-                (timed-out false)
-                (truncated false)
-                (spawn-err nil)
-                (timer nil)
-                (settled false)
-                (child (spawn program js-args spawn-opts)))
+          (let* ((started-ns (js-call (get globalThis/process :hrtime) :bigint))
+                 (out-chunks (js-array))
+                 (err-chunks (js-array))
+                 (out-bytes 0)
+                 (err-bytes 0)
+                 (out-stream (when (= (value-type out-file) "string") (createWriteStream out-file)))
+                 (err-stream (when (= (value-type err-file) "string") (createWriteStream err-file)))
+                 (timed-out false)
+                 (truncated false)
+                 (spawn-err nil)
+                 (spawn-err-code nil)
+                 (timer nil)
+                 (settled false)
+                 (child (js-call child-proc :spawn program js-args spawn-opts)))
             (let ((kill-child (lambda ()
-                                (try (js-call child :kill "SIGKILL") (catch _e nil))))
+                                (kill-target-process (get child :pid) child kill-signal detached)))
                   (cleanup-streams (lambda ()
                                      (js-call globalThis/Promise :all
                                        (js-array (close-stream out-stream) (close-stream err-stream))))))
@@ -221,7 +305,7 @@
                   (js-call c-in :on "error" (lambda (_e) nil))
                   (if (or (nil? (get opts "stdin")) (undefined? (get opts "stdin")))
                       (js-call c-in :end)
-                    (js-call c-in :end (get opts "stdin"))))
+                    (js-call c-in :end (normalize-stdin-data (get opts "stdin") "exec :stdin"))))
                 (when c-out
                   (js-call c-out :on "data"
                     (lambda (chunk)
@@ -252,14 +336,16 @@
                               (js-call err-chunks :push u8))))))))
                 (js-call child :on "error"
                   (lambda (err)
-                    (setq spawn-err (get err :message))))
+                    (setq spawn-err (get err :message))
+                    (setq spawn-err-code (or (get err :code) nil))))
                 (js-call child :on "close"
                   (async (exit-code signal)
                     (unless settled
                       (setq settled t)
                       (when timer (globalThis/clearTimeout timer))
                       (await (funcall cleanup-streams))
-                      (let* ((ec (if (undefined? exit-code) nil exit-code))
+                      (let* ((elapsed-ns (- (js-call (get globalThis/process :hrtime) :bigint) started-ns))
+                             (ec (if (undefined? exit-code) nil exit-code))
                              (sig (if (undefined? signal) nil signal))
                              (ok (and (= ec 0) (nil? sig) (nil? spawn-err) (not timed-out) (not truncated)))
                              (stdout-val (if out-stream "" (format-output (concat-chunks out-chunks out-bytes) encoding)))
@@ -270,10 +356,14 @@
                                          (js-array (keyword "signal") sig)
                                          (js-array (keyword "stdout") stdout-val)
                                          (js-array (keyword "stderr") stderr-val)
+                                         (js-array (keyword "stdout-bytes") out-bytes)
+                                         (js-array (keyword "stderr-bytes") err-bytes)
                                          (js-array (keyword "ok?") ok)
                                          (js-array (keyword "timed-out?") timed-out)
                                          (js-array (keyword "truncated?") truncated)
-                                         (js-array (keyword "error") spawn-err)))))
+                                         (js-array (keyword "error") spawn-err)
+                                         (js-array (keyword "error-code") spawn-err-code)
+                                         (js-array (keyword "elapsed-ns") elapsed-ns)))))
                         (if (and check (not ok))
                             (funcall reject-cb
                               (new globalThis/Error
@@ -283,7 +373,315 @@
   (defun exec-async (program args &rest opt-args)
     (apply exec-bounded (js-cons program (js-cons args opt-args))))
 
+  (defun find-bytes-subseq (haystack needle from-idx)
+    (let* ((hlen (get haystack :byteLength))
+           (nlen (get needle :byteLength))
+           (limit (- hlen nlen))
+           (i (Math/max 0 from-idx))
+           (found -1))
+      (while (and (< found 0) (<= i limit))
+        (let ((j 0) (matched t))
+          (while (and matched (< j nlen))
+            (when (/= (aref haystack (+ i j)) (aref needle j))
+              (setq matched false))
+            (setq j (1+ j)))
+          (when matched (setq found i)))
+        (setq i (1+ i)))
+      found))
+
+  (defun create-stream-reader (stream)
+    (let ((state (js-object
+                   :buf (new globalThis/Uint8Array 0)
+                   :ended (nil? stream)
+                   :error nil
+                   :waiters (js-array))))
+      (when stream
+        (let ((wake-all (lambda ()
+                          (let ((ws (js-call (get state :waiters) :splice 0)))
+                            (let ((i 0))
+                              (while (< i (js-length ws))
+                                (funcall (aref ws i))
+                                (setq i (1+ i))))))))
+          (js-call stream :on "data"
+            (lambda (chunk)
+              (let* ((u8 (to-uint8 chunk))
+                     (prev (get state :buf))
+                     (next (new globalThis/Uint8Array (+ (get prev :byteLength) (get u8 :byteLength)))))
+                (js-call next :set prev 0)
+                (js-call next :set u8 (get prev :byteLength))
+                (put state :buf next)
+                (funcall wake-all))))
+          (js-call stream :on "end"
+            (lambda ()
+              (put state :ended t)
+              (funcall wake-all)))
+          (js-call stream :on "close"
+            (lambda ()
+              (put state :ended t)
+              (funcall wake-all)))
+          (js-call stream :on "error"
+            (lambda (err)
+              (put state :error err)
+              (put state :ended t)
+              (funcall wake-all)))))
+      state))
+
+  (defun normalize-until-bytes (until-val)
+    (cond
+      ((= (value-type until-val) "string") (js-call text-encoder :encode until-val))
+      ((js* "until-val instanceof globalThis.Uint8Array") until-val)
+      (t (throw (new globalThis/TypeError "child-read :until must be a non-empty string or Uint8Array")))))
+
+  (defun take-reader-bytes (state count)
+    (let* ((buf (get state :buf))
+           (head (js-call buf :slice 0 count))
+           (tail (js-call buf :slice count)))
+      (put state :buf tail)
+      head))
+
+  (defun read-from-stream-state (state opts)
+    (let* ((encoding (resolve-encoding opts "bytes"))
+           (timeout-ms (get opts "timeout-ms"))
+           (exact-bytes (get opts "exact-bytes"))
+           (max-bytes (get opts "max-bytes"))
+           (until-raw (get opts "until"))
+           (until-bytes (when (and (not (nil? until-raw)) (not (undefined? until-raw)))
+                          (let ((u (normalize-until-bytes until-raw)))
+                            (when (= (get u :byteLength) 0)
+                              (throw (new globalThis/TypeError "child-read :until must not be empty")))
+                            u))))
+      (new globalThis/Promise
+        (lambda (resolve-cb reject-cb)
+          (let ((timer nil)
+                (done false)
+                (check-cb nil))
+            (let ((finish (lambda (val)
+                            (unless done
+                              (setq done t)
+                              (when timer (globalThis/clearTimeout timer))
+                              (funcall resolve-cb val))))
+                  (fail-with (lambda (err)
+                               (unless done
+                                 (setq done t)
+                                 (when timer (globalThis/clearTimeout timer))
+                                 (funcall reject-cb err)))))
+              (when (and (Number/isSafeInteger timeout-ms) (> timeout-ms 0))
+                (setq timer
+                  (globalThis/setTimeout
+                    (lambda ()
+                      (let ((err (new globalThis/Error (str "child stream read timed out after " timeout-ms "ms"))))
+                        (put err :code "ETIMEDOUT")
+                        (funcall fail-with err)))
+                    timeout-ms)))
+              (setq check-cb
+                (lambda ()
+                  (unless done
+                    (if (get state :error)
+                        (funcall fail-with (get state :error))
+                      (let* ((buf (get state :buf))
+                             (len (get buf :byteLength))
+                             (ended (get state :ended)))
+                        (cond
+                          (until-bytes
+                           (let ((pos (find-bytes-subseq buf until-bytes 0)))
+                             (cond
+                               ((>= pos 0)
+                                (let ((slice-end (+ pos (get until-bytes :byteLength))))
+                                  (funcall finish (format-output (take-reader-bytes state slice-end) encoding))))
+                               (ended
+                                (if (> len 0)
+                                    (funcall finish (format-output (take-reader-bytes state len) encoding))
+                                  (funcall finish nil)))
+                               (t
+                                (js-call (get state :waiters) :push check-cb)))))
+                          ((Number/isSafeInteger exact-bytes)
+                           (cond
+                             ((< exact-bytes 0)
+                              (funcall fail-with (new globalThis/RangeError "child-read :exact-bytes must be non-negative")))
+                             ((>= len exact-bytes)
+                              (funcall finish (format-output (take-reader-bytes state exact-bytes) encoding)))
+                             (ended
+                              (if (> len 0)
+                                  (funcall finish (format-output (take-reader-bytes state len) encoding))
+                                (funcall finish nil)))
+                             (t
+                              (js-call (get state :waiters) :push check-cb))))
+                          (t
+                           (let ((cap (if (and (Number/isSafeInteger max-bytes) (> max-bytes 0)) max-bytes len)))
+                             (cond
+                               ((> len 0)
+                                (funcall finish (format-output (take-reader-bytes state (Math/min len cap)) encoding)))
+                               (ended
+                                (funcall finish nil))
+                               (t
+                                (js-call (get state :waiters) :push check-cb)))))))))))
+              (funcall check-cb)))))))
+
+  (defun ensure-child-handle (handle label)
+    (unless (and handle (= (value-type handle) "object") (get handle :child))
+      (throw (new globalThis/TypeError (str label " expects a spawned child handle"))))
+    handle)
+
+  (defun child-pid (handle)
+    (ensure-child-handle handle "child-pid")
+    (let ((p (get (get handle :child) :pid)))
+      (if (Number/isSafeInteger p) p nil)))
+
+  (defun child-alive? (handle)
+    (ensure-child-handle handle "child-alive?")
+    (not (truthy? (get handle :exited))))
+
+  (defun child-write (handle data)
+    (ensure-child-handle handle "child-write")
+    (let ((c-in (get (get handle :child) :stdin)))
+      (unless c-in
+        (throw (new globalThis/Error "child process does not have a writable stdin pipe")))
+      (let ((payload (normalize-stdin-data data "child-write")))
+        (js-call c-in :write payload)
+        nil)))
+
+  (defun child-close-stdin (handle)
+    (ensure-child-handle handle "child-close-stdin")
+    (let ((c-in (get (get handle :child) :stdin)))
+      (when (and c-in (not (get c-in :destroyed)) (not (get c-in :writableEnded)))
+        (js-call c-in :end))
+      nil))
+
+  (defun child-read-stdout (handle &rest opt-args)
+    (ensure-child-handle handle "child-read-stdout")
+    (read-from-stream-state (get handle :stdoutState) (normalize-options opt-args)))
+
+  (defun child-read-stderr (handle &rest opt-args)
+    (ensure-child-handle handle "child-read-stderr")
+    (read-from-stream-state (get handle :stderrState) (normalize-options opt-args)))
+
+  (defun child-read-line (handle &rest opt-args)
+    (ensure-child-handle handle "child-read-line")
+    (let* ((opts (normalize-options opt-args))
+           (stream-sel (get opts "stream"))
+           (use-err (or (= stream-sel "stderr")
+                        (and (isKeyword stream-sel) (= (qualifiedIdentifierName stream-sel) "stderr"))))
+           (st (if use-err (get handle :stderrState) (get handle :stdoutState))))
+      (unless (Object/hasOwn opts "until")
+        (put opts "until" "\n"))
+      (unless (Object/hasOwn opts "encoding")
+        (put opts "encoding" "utf8"))
+      (read-from-stream-state st opts)))
+
+  (defun child-kill (handle &optional signal)
+    (ensure-child-handle handle "child-kill")
+    (let* ((sig (cond
+                  ((or (nil? signal) (undefined? signal)) "SIGTERM")
+                  ((isKeyword signal) (qualifiedIdentifierName signal))
+                  ((or (= (value-type signal) "string") (Number/isSafeInteger signal)) signal)
+                  (t (throw (new globalThis/TypeError "child-kill signal must be a string, keyword, or integer")))))
+           (child (get handle :child)))
+      (kill-target-process (get child :pid) child sig (get handle :detached))
+      nil))
+
+  (defun child-wait (handle &rest opt-args)
+    (ensure-child-handle handle "child-wait")
+    (let* ((opts (normalize-options opt-args))
+           (timeout-ms (get opts "timeout-ms"))
+           (kill-on-timeout (if (Object/hasOwn opts "kill-on-timeout") (truthy? (get opts "kill-on-timeout")) t))
+           (kill-sig (resolve-kill-signal opts "SIGKILL"))
+           (exit-promise (get handle :exitPromise)))
+      (if (not (and (Number/isSafeInteger timeout-ms) (> timeout-ms 0)))
+          exit-promise
+        (new globalThis/Promise
+          (lambda (resolve-cb _reject-cb)
+            (let ((settled false)
+                  (timer nil))
+              (setq timer
+                (globalThis/setTimeout
+                  (lambda ()
+                    (unless settled
+                      (setq settled t)
+                      (when kill-on-timeout
+                        (child-kill handle kill-sig))
+                      (let ((elapsed-ns (- (js-call (get globalThis/process :hrtime) :bigint) (get handle :startedNs))))
+                        (funcall resolve-cb
+                          (js-call PersistentHashMap :from
+                            (js-array
+                              (js-array (keyword "exit") nil)
+                              (js-array (keyword "signal") (if kill-on-timeout kill-sig nil))
+                              (js-array (keyword "ok?") false)
+                              (js-array (keyword "timed-out?") t)
+                              (js-array (keyword "error") (get handle :error))
+                              (js-array (keyword "error-code") (get handle :errorCode))
+                              (js-array (keyword "elapsed-ns") elapsed-ns)))))))
+                  timeout-ms))
+              (js-call exit-promise :then
+                (lambda (res)
+                  (unless settled
+                    (setq settled t)
+                    (globalThis/clearTimeout timer)
+                    (funcall resolve-cb res))))))))))
+
+  (defun spawn (program args &rest opt-args)
+    (unless (and (= (value-type program) "string") (> (js-length program) 0))
+      (throw (new globalThis/TypeError "spawn expects a non-empty program string")))
+    (let* ((js-args (normalize-args args))
+           (opts (normalize-options opt-args))
+           (detached (truthy? (get opts "detached")))
+           (stdio-val (resolve-stdio opts (js-array "pipe" "pipe" "pipe")))
+           (spawn-opts (js-object :env (build-env opts) :stdio stdio-val)))
+      (when detached
+        (put spawn-opts :detached t))
+      (when (= (value-type (get opts "cwd")) "string")
+        (put spawn-opts :cwd (get opts "cwd")))
+      (let* ((started-ns (js-call (get globalThis/process :hrtime) :bigint))
+             (child (js-call child-proc :spawn program js-args spawn-opts))
+             (c-in (get child :stdin))
+             (handle (js-object
+                       :child child
+                       :detached detached
+                       :startedNs started-ns
+                       :exited false
+                       :error nil
+                       :errorCode nil
+                       :stdoutState (create-stream-reader (get child :stdout))
+                       :stderrState (create-stream-reader (get child :stderr))
+                       :exitPromise nil)))
+        (when c-in
+          (js-call c-in :on "error" (lambda (_e) nil)))
+        (js-call child :on "error"
+          (lambda (err)
+            (put handle :error (get err :message))
+            (put handle :errorCode (or (get err :code) nil))))
+        (put handle :exitPromise
+          (new globalThis/Promise
+            (lambda (resolve-cb _reject-cb)
+              (js-call child :on "close"
+                (lambda (exit-code signal)
+                  (put handle :exited t)
+                  (let* ((elapsed-ns (- (js-call (get globalThis/process :hrtime) :bigint) started-ns))
+                         (ec (if (undefined? exit-code) nil exit-code))
+                         (sig (if (undefined? signal) nil signal))
+                         (ok (and (= ec 0) (nil? sig) (nil? (get handle :error)))))
+                    (funcall resolve-cb
+                      (js-call PersistentHashMap :from
+                        (js-array
+                          (js-array (keyword "exit") ec)
+                          (js-array (keyword "signal") sig)
+                          (js-array (keyword "ok?") ok)
+                          (js-array (keyword "timed-out?") false)
+                          (js-array (keyword "error") (get handle :error))
+                          (js-array (keyword "error-code") (get handle :errorCode))
+                          (js-array (keyword "elapsed-ns") elapsed-ns))))))))))
+        handle)))
+
   (export
+    child-alive?
+    child-close-stdin
+    child-kill
+    child-pid
+    child-read-line
+    child-read-stderr
+    child-read-stdout
+    child-wait
+    child-write
     exec-async
     exec-bounded
-    exec-sync))
+    exec-sync
+    spawn))

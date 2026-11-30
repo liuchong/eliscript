@@ -831,10 +831,10 @@ complete API and local verification scenarios.
 
 For CLI tools and portable automation scripts:
 
-- `eliscript/bytes` (`stdlib/bytes.eli`): immutable/controlled `Uint8Array` helpers (`make-bytes`, `bytes?`, `bytes-length`, `bytes-get`, `bytes-slice`, `bytes-concat`, `bytes-equal?`, `utf8-encode`, `utf8-decode`, `bytes->hex`, `hex->bytes`, `bytes->array`, `array->bytes`).
+- `eliscript/bytes` (`stdlib/bytes.eli`): immutable/controlled `Uint8Array` helpers (`make-bytes`, `bytes?`, `bytes-length`, `bytes-get`, `bytes-set!`, `bytes-copy`, `bytes-slice`, `bytes-concat`, `bytes-compare`, `bytes-equal?`, `bytes-index-of`, endian integer read/write `bytes-read-u16-be`/`u32-be`/`u32-le`/`u64-le` & `bytes-write-u16-be`/`u32-be`/`u32-le`, `utf8-encode`, `utf8-decode`, `ascii-encode`, `ascii-decode`, `bytes->hex`, `hex->bytes`, `bytes->base64`, `base64->bytes`, `bytes->array`, `array->bytes`).
 - `eliscript/bigint` (`stdlib/bigint.eli`): arbitrary-precision integer helpers (`bigint`, `bigint?`, `bi+`, `bi-`, `bi*`, `bi-div`, `bi%`, `bi-and`, `bi-or`, `bi-xor`, `bi-not`, `bi-shl`, `bi-shr`, `bi=`, `bi<`, `bi<=`, `bi>`, `bi>=`, `bi->string`, `bi->hex`, `bi->number`, `bi-u32`, `bi-u64`, `bi-i64`).
 - `eliscript/json` (`stdlib/json.eli`): preserves `parse-json` and `stringify-json` while adding ergonomic persistent helpers `json-parse`, `json-parse-result`, and `json-stringify` (`:key-fn`, `:pretty`, `:sort-keys`).
-- `eliscript/script` (`stdlib/script.eli`, backed by `stdlib/script-utils.eli`): pure tree-shakeable scripting prelude combining core collections, string/regex helpers, JSON, bytes, BigInt, Result helpers, and assertions (`insist`, `fail`, `count`, `entries`, `every`, `into`).
+- `eliscript/script` (`stdlib/script.eli`, backed by `stdlib/script-utils.eli`): pure tree-shakeable scripting prelude combining core collections, math (`abs`, `ceil`, `exp`, `floor`, `log`, `max`, `min`, `pow`, `round`), set algebra (`hash-set`, `set`, `union`, `difference`, `intersection`), string/regex helpers (`index-of`, `last-index-of`, `repeat`), printing (`println`, `eprintln`), predicates/parsing (`string?`, `number?`, `boolean?`, `int?`, `safe-int?`, `finite-number?`, `fn?`, `parse-int`, `parse-float`, `char-from-code`, `code-point->string`), time/async (`now-ms`, `now-iso`, `sleep`), JSON, bytes, BigInt, Result helpers, and assertions (`insist`, `fail`, `assert-eq`, `assert-ne`, `assert-match`, `assert-rejects`, `assert-throws`).
 
 See [0191](../specs/0191-pure-lisp-script-platform-and-cli-runner.md) for exact
 contracts.

@@ -1,0 +1,83 @@
+(module platform.zlib
+  (import "node:zlib" :as node-zlib)
+  (import "../runtime/core/collection.mjs" :as Collection)
+  (import "../runtime/core/identifier.mjs" isKeyword qualifiedIdentifierName)
+
+  (defconst text-encoder (new globalThis/TextEncoder))
+
+  (defun normalize-options (args)
+    (let ((out (js-object))
+          (len (js-length args)))
+      (cond
+        ((= len 0) out)
+        ((and (= len 1) (nil? (aref args 0))) out)
+        ((and (= len 1) (Collection/isMap (aref args 0)))
+         (Collection/reduceKV (aref args 0)
+           (lambda (acc k v)
+             (put acc (if (isKeyword k) (qualifiedIdentifierName k) (str k)) v)
+             acc)
+           out))
+        ((and (= len 1) (= (value-type (aref args 0)) "object"))
+         (Object/assign out (aref args 0)))
+        ((= (mod len 2) 0)
+         (let ((idx 0))
+           (while (< idx len)
+             (let ((k (aref args idx))
+                   (v (aref args (1+ idx))))
+               (unless (isKeyword k)
+                 (throw (new globalThis/TypeError "zlib options must use keyword keys")))
+               (put out (qualifiedIdentifierName k) v))
+             (setq idx (+ idx 2))))
+         out)
+        (t
+         (throw (new globalThis/TypeError "zlib expects an options map or keyword/value pairs"))))
+      out))
+
+  (defun to-input-bytes (data label allow-string)
+    (cond
+      ((js* "data instanceof globalThis.Uint8Array") data)
+      ((and allow-string (= (value-type data) "string")) (js-call text-encoder :encode data))
+      (t (throw (new globalThis/TypeError (str label (if allow-string " expects a Uint8Array or string" " expects a Uint8Array")))))))
+
+  (defun build-zlib-opts (opts)
+    (let ((zopts (js-object))
+          (level (get opts "level"))
+          (max-out (get opts "max-output-length")))
+      (when (and (not (nil? level)) (not (undefined? level)))
+        (unless (and (Number/isSafeInteger level) (>= level -1) (<= level 9))
+          (throw (new globalThis/RangeError (str "zlib :level must be integer -1..9: " level))))
+        (put zopts :level level))
+      (when (and (not (nil? max-out)) (not (undefined? max-out)))
+        (unless (and (Number/isSafeInteger max-out) (> max-out 0))
+          (throw (new globalThis/RangeError "zlib :max-output-length must be a positive integer")))
+        (put zopts :maxOutputLength max-out))
+      zopts))
+
+  (defun to-clean-u8 (buf)
+    (new globalThis/Uint8Array (get buf :buffer) (get buf :byteOffset) (get buf :byteLength)))
+
+  (defun deflate (data &rest opt-args)
+    (let ((input (to-input-bytes data "deflate" t))
+          (zopts (build-zlib-opts (normalize-options opt-args))))
+      (to-clean-u8 (js-call node-zlib :deflateSync input zopts))))
+
+  (defun inflate (data &rest opt-args)
+    (let ((input (to-input-bytes data "inflate" false))
+          (zopts (build-zlib-opts (normalize-options opt-args))))
+      (to-clean-u8 (js-call node-zlib :inflateSync input zopts))))
+
+  (defun gzip (data &rest opt-args)
+    (let ((input (to-input-bytes data "gzip" t))
+          (zopts (build-zlib-opts (normalize-options opt-args))))
+      (to-clean-u8 (js-call node-zlib :gzipSync input zopts))))
+
+  (defun gunzip (data &rest opt-args)
+    (let ((input (to-input-bytes data "gunzip" false))
+          (zopts (build-zlib-opts (normalize-options opt-args))))
+      (to-clean-u8 (js-call node-zlib :gunzipSync input zopts))))
+
+  (export
+    deflate
+    gunzip
+    gzip
+    inflate))

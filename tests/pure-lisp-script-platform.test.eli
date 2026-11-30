@@ -2,36 +2,52 @@
   (import "bun:test" afterAll beforeAll expect test)
   (import "node:fs/promises" :as fsPromises)
   (import "node:os" tmpdir)
-  (import "node:path" join resolve)
+  (import "node:path" delimiter join resolve)
   (import "node:url" fileURLToPath pathToFileURL)
-  (import "../runtime/core/collection.mjs" isMap isVector)
+  (import "../runtime/core/collection.mjs" isMap isSet isVector)
   (import "../platform/path.mjs"
-    path-absolute? path-basename path-dirname path-extname path-file-url->path
-    path-join path-normalize path-relative path-resolve path-sep)
+    path->file-url path-absolute? path-basename path-delimiter path-dirname path-extname
+    path-file-url->path path-join path-normalize path-relative path-resolve path-sep)
   (import "../platform/fs.mjs"
-    append-text copy-file dir? exists? file? lstat mkdir mkdtemp
-    read-bytes read-dir read-text realpath rename rm stat symlink?
-    write-bytes write-text write-text-atomic)
+    access? append-text chmod copy-dir copy-file dir? executable? exists? file? fsync hardlink
+    lstat mkdir mkdtemp read-bytes read-dir read-text readlink realpath rename rm rmdir
+    stat symlink symlink? write-bytes write-bytes-atomic write-text write-text-atomic)
   (import "../platform/process.mjs"
-    arch argv cwd env env-get env-require executable-path hrtime-ns pid platform raw-argv)
-  (import "../platform/exec.mjs" exec-async exec-bounded exec-sync)
+    arch argv chdir cpu-count cwd entry-file env env-get env-require env-set env-unset
+    executable-path homedir hrtime-ns kill main-module? on-signal os-release os-type
+    pid platform project-root raw-argv runtime-version write-stderr-bytes write-stdout-bytes)
+  (import "../platform/exec.mjs"
+    child-alive? child-close-stdin child-kill child-pid child-read-line child-read-stderr
+    child-read-stdout child-wait child-write exec-async exec-bounded exec-sync spawn)
   (import "../platform/crypto.mjs"
     random-bytes random-uuid sha256-file sha256-hex sha512-hex)
   (import "../platform/cli.mjs" cli-help-text parse-cli-args)
+  (import "../platform/zlib.mjs" deflate gunzip gzip inflate)
+  (import "../platform/http.mjs"
+    globals http-request http-serve http-server-close http-server-port http-server-url
+    readHttpGlobal ws-close ws-connect ws-on-message ws-receive ws-send)
+  (import "../platform/net.mjs"
+    tcp-address tcp-close tcp-connect tcp-end tcp-listen tcp-probe tcp-read tcp-server-close tcp-write)
   (import "../dist/stdlib/bytes.mjs"
-    array->bytes bytes->array bytes->hex bytes-concat bytes-equal?
-    bytes-get bytes-length bytes-slice bytes? hex->bytes make-bytes utf8-decode utf8-encode)
+    array->bytes ascii-decode ascii-encode base64->bytes bytes->array bytes->base64 bytes->hex
+    bytes-compare bytes-concat bytes-copy bytes-equal? bytes-get bytes-index-of bytes-length
+    bytes-read-u16-be bytes-read-u32-be bytes-read-u32-le bytes-read-u64-le bytes-set!
+    bytes-slice bytes-write-u16-be bytes-write-u32-be bytes-write-u32-le bytes?
+    hex->bytes make-bytes utf8-decode utf8-encode)
   (import "../dist/stdlib/bigint.mjs"
     bi% bi* bi+ bi- bi->hex bi->number bi->string bi-and bi-i64 bi-not bi-or
     bi-shl bi-shr bi-u32 bi-u64 bi-xor bi-div bi< bi<= bi= bi> bi>= bigint bigint?)
   (import "../dist/stdlib/json.mjs" parse-json stringify-json)
-  (import "../dist/stdlib/script.mjs" json-parse json-parse-result json-stringify)
+  (import "../dist/stdlib/script.mjs"
+    abs boolean? ceil char-from-code code-point->string difference eprintln exp finite-number?
+    floor fn? hash-set index-of int? intersection json-parse json-parse-result json-stringify
+    last-index-of log max min now-iso now-ms number? parse-float parse-int pow println repeat
+    round safe-int? set sleep string? union assert-match assert-rejects)
   (import "../dist/stdlib/result.mjs" err? ok? result-payload)
   (import "../dist/stdlib/script-utils.mjs"
     assert-eq assert-ne assert-throws count entries every fail insist into re-match re-match-all re-pattern re-test)
   (import "../dist/stdlib/collection.mjs" collection-nth lookup)
-  (import "../dist/stdlib/data.mjs" get-in keys vals)
-  (import "../bootstrap/host/project.mjs" buildProject)
+  (import "../dist/stdlib/data.mjs" get-in)
   (import "../tools/backends/compiler-host-record.mjs" copyHostRecord)
 
   (defconst dynamicImport (js* "(specifier) => import(specifier)"))
@@ -85,6 +101,8 @@
         (js-call (expect (path-absolute? resolved)) :toBe t)
         (js-call (expect (path-relative root resolved)) :toBe (join "stdlib" "script.eli"))
         (js-call (expect (path-file-url->path furl)) :toBe resolved)
+        (js-call (expect (path->file-url resolved)) :toBe furl)
+        (js-call (expect path-delimiter) :toBe delimiter)
         (js-call (expect (= (value-type path-sep) "string")) :toBe t))
 
       ;; platform/fs
@@ -92,19 +110,55 @@
         (mkdir fsDir :recursive t)
         (js-call (expect (dir? fsDir)) :toBe t)
         (let ((textPath (join fsDir "atomic.txt"))
+              (bytesAtomicPath (join fsDir "atomic.bin"))
               (badUtf8Path (join fsDir "bad-utf8.bin"))
               (copiedPath (join fsDir "copied.txt"))
-              (renamedPath (join fsDir "renamed.txt")))
+              (renamedPath (join fsDir "renamed.txt"))
+              (hardlinkPath (join fsDir "hardlink.txt"))
+              (symlinkPath (join fsDir "symlink.txt"))
+              (scriptModePath (join fsDir "script-mode.txt"))
+              (srcTree (join fsDir "tree-src"))
+              (dstTree (join fsDir "tree-dst"))
+              (emptySub (join fsDir "empty-sub")))
           (write-text-atomic textPath "hello\n")
           (append-text textPath "world\n")
+          (write-bytes-atomic bytesAtomicPath (utf8-encode "binary-atomic") :mode 420)
+          (js-call (expect (utf8-decode (read-bytes bytesAtomicPath))) :toBe "binary-atomic")
+          (fsync bytesAtomicPath)
           (js-call (expect (file? textPath)) :toBe t)
           (js-call (expect (exists? textPath)) :toBe t)
+          (js-call (expect (access? textPath :read)) :toBe t)
           (js-call (expect (read-text textPath)) :toBe "hello\nworld\n")
           (js-call (expect (> (bytes-length (read-bytes textPath)) 0)) :toBe t)
           (let ((st (stat textPath)))
             (js-call (expect (isMap st)) :toBe t)
             (js-call (expect (lookup st :file?)) :toBe t)
-            (js-call (expect (lookup st :size)) :toBe 12))
+            (js-call (expect (lookup st :size)) :toBe 12)
+            (js-call (expect (int? (lookup st :mode))) :toBe t)
+            (js-call (expect (int? (lookup st :ino))) :toBe t)
+            (js-call (expect (int? (lookup st :dev))) :toBe t))
+          (write-text scriptModePath "#!/bin/sh\nexit 0\n" :mode 493)
+          (js-call (expect (executable? scriptModePath)) :toBe t)
+          (chmod scriptModePath 420)
+          (js-call (expect (executable? scriptModePath)) :toBe false)
+          (chmod scriptModePath 493)
+          (js-call (expect (executable? scriptModePath)) :toBe t)
+          (hardlink textPath hardlinkPath)
+          (js-call (expect (lookup (stat textPath) :ino)) :toBe (lookup (stat hardlinkPath) :ino))
+          (symlink textPath symlinkPath)
+          (js-call (expect (symlink? symlinkPath)) :toBe t)
+          (js-call (expect (readlink symlinkPath)) :toBe textPath)
+          (js-call (expect (lookup (lstat symlinkPath) :symlink?)) :toBe t)
+          (mkdir (join srcTree "keep") :recursive t)
+          (mkdir (join srcTree "skip") :recursive t)
+          (write-text (join srcTree "keep" "a.txt") "keep-me")
+          (write-text (join srcTree "skip" "b.txt") "skip-me")
+          (copy-dir srcTree dstTree :filter (lambda (s _d) (not (js-call s :includes "skip"))))
+          (js-call (expect (exists? (join dstTree "keep" "a.txt"))) :toBe t)
+          (js-call (expect (exists? (join dstTree "skip"))) :toBe false)
+          (mkdir emptySub)
+          (rmdir emptySub)
+          (js-call (expect (exists? emptySub)) :toBe false)
           (write-bytes badUtf8Path (array->bytes [255 254 128]))
           (let ((threwFatal false))
             (try (read-text badUtf8Path :fatal-utf8 t) (catch _e (setq threwFatal t)))
@@ -117,7 +171,7 @@
           (let ((listing (read-dir fsDir :suffix ".txt"))
                 (typed (read-dir fsDir :with-types t :suffix ".txt")))
             (js-call (expect (isVector listing)) :toBe t)
-            (js-call (expect listing) :toEqual ["atomic.txt" "renamed.txt"])
+            (js-call (expect listing) :toEqual ["atomic.txt" "hardlink.txt" "renamed.txt" "script-mode.txt" "symlink.txt"])
             (js-call (expect (isVector typed)) :toBe t)
             (js-call (expect (lookup (collection-nth typed 0) :file?)) :toBe t))))
 
@@ -126,7 +180,32 @@
       (js-call (expect (isVector (raw-argv))) :toBe t)
       (js-call (expect (isMap (env))) :toBe t)
       (js-call (expect (> (pid) 0)) :toBe t)
-      (js-call (expect (= (value-type (cwd)) "string")) :toBe t)
+      (js-call (expect (kill (pid) 0)) :toBe t)
+      (let ((origCwd (cwd)))
+        (try
+          (progn
+            (chdir workDir)
+            (js-call (expect (realpath (cwd))) :toBe (realpath workDir)))
+          (finally (chdir origCwd)))
+        (js-call (expect (cwd)) :toBe origCwd))
+      (env-set "__ELI_TEST_ENV_VAR__" "set-ok")
+      (js-call (expect (env-get "__ELI_TEST_ENV_VAR__")) :toBe "set-ok")
+      (env-unset "__ELI_TEST_ENV_VAR__")
+      (js-call (expect (env-get "__ELI_TEST_ENV_VAR__" "unset-ok")) :toBe "unset-ok")
+      (js-call (expect (tmpdir)) :toBe (tmpdir))
+      (js-call (expect (= (value-type (homedir)) "string")) :toBe t)
+      (js-call (expect (> (cpu-count) 0)) :toBe t)
+      (js-call (expect (= (value-type (os-type)) "string")) :toBe t)
+      (js-call (expect (= (value-type (os-release)) "string")) :toBe t)
+      (js-call (expect (re-test (re-pattern "^(?:bun|node)/") (runtime-version))) :toBe t)
+      (let ((unsub (on-signal :SIGTERM (lambda (_s) nil))))
+        (js-call (expect (fn? unsub)) :toBe t)
+        (funcall unsub))
+      (js-call (expect (= (value-type write-stdout-bytes) "function")) :toBe t)
+      (js-call (expect (= (value-type write-stderr-bytes) "function")) :toBe t)
+      (js-call (expect (or (nil? (entry-file)) (= (value-type (entry-file)) "string"))) :toBe t)
+      (js-call (expect (or (nil? (project-root)) (= (value-type (project-root)) "string"))) :toBe t)
+      (js-call (expect (main-module? "/nonexistent/other.eli")) :toBe false)
       (js-call (expect (= (value-type (platform)) "string")) :toBe t)
       (js-call (expect (= (value-type (arch)) "string")) :toBe t)
       (js-call (expect (= (value-type (executable-path)) "string")) :toBe t)
@@ -149,20 +228,79 @@
         (js-call (expect (bytes-length (random-bytes 16))) :toBe 16)
         (js-call (expect (re-test (re-pattern "^[0-9a-f-]{36}$" "i") (random-uuid))) :toBe t))
 
-      ;; platform/exec
-      (let ((syncRes (exec-sync nodeBin ["-e" "process.stdout.write(process.env.ELI_X || '');"]
-                       :env {:ELI_X "bounded-ok"} :timeout-ms 5000)))
-        (js-call (expect (isMap syncRes)) :toBe t)
-        (js-call (expect (lookup syncRes :ok?)) :toBe t)
-        (js-call (expect (lookup syncRes :stdout)) :toBe "bounded-ok"))
-      (let ((toRes (await (exec-bounded nodeBin ["-e" "setTimeout(() => {}, 5000);"] :timeout-ms 80))))
+      ;; platform/exec (sync, detached process-group timeout cleanup, env deletion, interactive spawn)
+      (env-set "ELI_DEL_TEST" "present")
+      (try
+        (let ((syncRes (exec-sync nodeBin ["-e" "process.stdout.write(JSON.stringify({has: Object.prototype.hasOwnProperty.call(process.env, 'ELI_DEL_TEST'), x: process.env.ELI_X}));"]
+                         :env {:ELI_X "bounded-ok" :ELI_DEL_TEST nil} :timeout-ms 5000)))
+          (js-call (expect (isMap syncRes)) :toBe t)
+          (js-call (expect (lookup syncRes :ok?)) :toBe t)
+          (js-call (expect (= (value-type (lookup syncRes :elapsed-ns)) "bigint")) :toBe t)
+          (js-call (expect (lookup syncRes :stdout-bytes)) :toBeGreaterThan 0)
+          (let ((parsedEnv (json-parse (lookup syncRes :stdout) :key-fn :keyword)))
+            (js-call (expect (lookup parsedEnv :has)) :toBe false)
+            (js-call (expect (lookup parsedEnv :x)) :toBe "bounded-ok")))
+        (finally (env-unset "ELI_DEL_TEST")))
+      (let ((stdinBytesRes (exec-sync nodeBin ["-e" "const chunks=[]; process.stdin.on('data', c => chunks.push(c)); process.stdin.on('end', () => process.stdout.write(Buffer.concat(chunks)));"]
+                             :stdin (utf8-encode "stdin-u8-ok") :timeout-ms 5000)))
+        (js-call (expect (lookup stdinBytesRes :stdout)) :toBe "stdin-u8-ok"))
+      (let ((detRes (exec-sync "sh" ["-c" "sleep 10 & echo $!; wait"] :detached t :timeout-ms 120)))
+        (js-call (expect (lookup detRes :ok?)) :toBe false)
+        (js-call (expect (lookup detRes :timed-out?)) :toBe t)
+        (js-call (expect (lookup detRes :error-code)) :toBe "ETIMEDOUT")
+        (let ((subPid (parse-int (js-call (lookup detRes :stdout) :trim))))
+          (when subPid
+            (await (sleep 30))
+            (js-call (expect (try (kill subPid 0) t (catch _e false))) :toBe false))))
+      (let ((toRes (await (exec-bounded nodeBin ["-e" "setTimeout(() => {}, 5000);"] :timeout-ms 80 :detached t))))
         (js-call (expect (isMap toRes)) :toBe t)
         (js-call (expect (lookup toRes :ok?)) :toBe false)
-        (js-call (expect (lookup toRes :timed-out?)) :toBe t))
+        (js-call (expect (lookup toRes :timed-out?)) :toBe t)
+        (js-call (expect (= (value-type (lookup toRes :elapsed-ns)) "bigint")) :toBe t))
       (let ((truncRes (await (exec-bounded nodeBin ["-e" "process.stdout.write('A'.repeat(65536)); setTimeout(() => {}, 5000);"]
                                :max-stdout-bytes 128 :timeout-ms 5000))))
         (js-call (expect (lookup truncRes :ok?)) :toBe false)
         (js-call (expect (lookup truncRes :truncated?)) :toBe t))
+
+      ;; interactive spawn with framed stdout + stderr + wait
+      (let* ((childScript "
+let buf = Buffer.alloc(0);
+process.stderr.write('ready\\n');
+process.stdin.on('data', chunk => {
+  buf = Buffer.concat([buf, chunk]);
+  while (true) {
+    const idx = buf.indexOf('\\r\\n\\r\\n');
+    if (idx < 0) break;
+    const hdr = buf.slice(0, idx).toString('utf8');
+    const len = parseInt(hdr.split(':')[1].trim(), 10);
+    if (buf.length < idx + 4 + len) break;
+    const body = buf.slice(idx + 4, idx + 4 + len).toString('utf8');
+    buf = buf.slice(idx + 4 + len);
+    const reply = JSON.stringify({ echo: body });
+    process.stdout.write('Content-Length: ' + Buffer.byteLength(reply) + '\\r\\n\\r\\n' + reply);
+  }
+});
+")
+             (child (spawn nodeBin ["-e" childScript])))
+        (js-call (expect (> (child-pid child) 0)) :toBe t)
+        (js-call (expect (child-alive? child)) :toBe t)
+        (let ((errLine (await (child-read-line child :stream :stderr :timeout-ms 2000))))
+          (js-call (expect errLine) :toBe "ready\n"))
+        (let* ((payload "{\"ping\":1}")
+               (frame (str "Content-Length: " (bytes-length (utf8-encode payload)) "\r\n\r\n" payload)))
+          (child-write child (utf8-encode frame))
+          (let* ((hdrBytes (await (child-read-stdout child :until "\r\n\r\n" :timeout-ms 2000)))
+                 (hdrStr (utf8-decode hdrBytes))
+                 (lenLine (js-call hdrStr :trim))
+                 (colonPos (index-of lenLine ":"))
+                 (bodyLen (parse-int (js-call (js-call lenLine :slice (1+ colonPos)) :trim)))
+                 (bodyBytes (await (child-read-stdout child :exact-bytes bodyLen :timeout-ms 2000)))
+                 (parsedBody (json-parse (utf8-decode bodyBytes) :key-fn :keyword)))
+            (js-call (expect (lookup parsedBody :echo)) :toBe payload)))
+        (child-close-stdin child)
+        (let ((waitRes (await (child-wait child :timeout-ms 2000))))
+          (js-call (expect (lookup waitRes :ok?)) :toBe t)
+          (js-call (expect (child-alive? child)) :toBe false)))
 
       ;; platform/cli
       (let* ((spec {:usage "Usage: tool [OPTIONS]"
@@ -183,9 +321,96 @@
         (js-call (expect (err? missingReq)) :toBe t)
         (js-call (expect (cli-help-text spec)) :toContain "--req"))))
 
+  (test "platform zlib, http, and net provide loopback compression, HTTP/WS, and TCP capabilities"
+    (async ()
+      ;; platform/zlib + bytes PNG chunking
+      (let* ((rawText "eliscript compression roundtrip payload repeated repeated repeated")
+             (deflated (deflate rawText :level 6))
+             (inflated (utf8-decode (inflate deflated)))
+             (gzipped (gzip (utf8-encode rawText)))
+             (gunzipped (utf8-decode (gunzip gzipped)))
+             (pngChunk (make-bytes 12)))
+        (js-call (expect inflated) :toBe rawText)
+        (js-call (expect gunzipped) :toBe rawText)
+        (bytes-write-u32-be pngChunk 0 64)
+        (bytes-copy (ascii-encode "IHDR") pngChunk 4)
+        (bytes-write-u16-be pngChunk 8 512)
+        (js-call (expect (bytes-read-u32-be pngChunk 0)) :toBe 64)
+        (js-call (expect (ascii-decode (bytes-slice pngChunk 4 8))) :toBe "IHDR")
+        (js-call (expect (bytes-read-u16-be pngChunk 8)) :toBe 512))
+
+      ;; platform/http globals preserved + http-serve + http-request + ws-connect
+      (js-call (expect (readHttpGlobal "Headers")) :toBe globalThis.Headers)
+      (js-call (expect (get globals :Fetch)) :toBeUndefined)
+      (let ((srv (await (http-serve
+                          (lambda (req)
+                            (if (= (lookup req :path) "/echo")
+                                {:status 201
+                                 :headers {"x-method" (lookup req :method)}
+                                 :body (str "got:" (lookup req :body-text))}
+                              {:status 200 :body "ok"}))
+                          :host "127.0.0.1"
+                          :port 0
+                          :on-websocket (lambda (ws _req)
+                                          (ws-on-message ws
+                                            (lambda (msg)
+                                              (if (string? msg)
+                                                  (ws-send ws (str "ws-echo:" msg))
+                                                (ws-send ws msg)))))))))
+        (try
+          (let ((baseUrl (await (http-server-url srv)))
+                (srvPort (await (http-server-port srv))))
+            (js-call (expect (> srvPort 0)) :toBe t)
+            (let ((resp (await (http-request (str baseUrl "/echo")
+                                 :method :post
+                                 :headers {"x-req" "1"}
+                                 :body "hello-http"
+                                 :timeout-ms 5000))))
+              (js-call (expect (lookup resp :status)) :toBe 201)
+              (js-call (expect (lookup resp :ok?)) :toBe t)
+              (js-call (expect (lookup (lookup resp :headers) "x-method")) :toBe "POST")
+              (js-call (expect (lookup resp :body-text)) :toBe "got:hello-http"))
+            (let* ((wsUrl (js-call baseUrl :replace "http://" "ws://"))
+                   (client (await (ws-connect wsUrl :timeout-ms 5000))))
+              (try
+                (ws-send client "ping-ws")
+                (js-call (expect (await (ws-receive client :timeout-ms 2000))) :toBe "ws-echo:ping-ws")
+                (ws-send client (array->bytes [1 2 3 4]))
+                (let ((binReply (await (ws-receive client :timeout-ms 2000))))
+                  (js-call (expect (bytes-equal? binReply (array->bytes [1 2 3 4]))) :toBe t))
+                (finally (ws-close client)))))
+          (finally (await (http-server-close srv)))))
+
+      ;; platform/net tcp-listen / tcp-probe / tcp-connect / tcp-read / tcp-write
+      (let ((tcpSrv (await (tcp-listen
+                             (lambda (sock)
+                               (js-call
+                                 (tcp-read sock :until "\n" :encoding :utf8 :timeout-ms 2000)
+                                 :then (lambda (msg)
+                                         (when msg
+                                           (tcp-write sock (str "tcp:" msg))
+                                           (tcp-end sock)))))
+                             :host "127.0.0.1"
+                             :port 0))))
+        (let ((closedPort nil))
+          (try
+            (let* ((portNum (lookup tcpSrv :port))
+                   (probeOk (await (tcp-probe "127.0.0.1" portNum :timeout-ms 2000)))
+                   (client (await (tcp-connect "127.0.0.1" portNum :timeout-ms 2000))))
+              (setq closedPort portNum)
+              (js-call (expect (lookup probeOk :open?)) :toBe t)
+              (js-call (expect (lookup (tcp-address client) :port)) :toBe portNum)
+              (tcp-write client "hello-tcp\n")
+              (let ((reply (await (tcp-read client :until "\n" :encoding :utf8 :timeout-ms 2000))))
+                (js-call (expect reply) :toBe "tcp:hello-tcp\n"))
+              (tcp-close client))
+            (finally (await (tcp-server-close tcpSrv))))
+          (let ((probeClosed (await (tcp-probe "127.0.0.1" closedPort :timeout-ms 500))))
+            (js-call (expect (lookup probeClosed :open?)) :toBe false))))))
+
   (test "stdlib bytes bigint json script-utils and pure barrel tree-shaking work cleanly"
     (async ()
-      ;; bytes
+      ;; bytes full extended API
       (let* ((a (utf8-encode "hi"))
              (b (hex->bytes "21"))
              (c (bytes-concat [a b])))
@@ -194,7 +419,20 @@
         (js-call (expect (utf8-decode c)) :toBe "hi!")
         (js-call (expect (bytes->hex c)) :toBe "686921")
         (js-call (expect (bytes-equal? (bytes-slice c 0 2) (make-bytes [104 105]))) :toBe t)
-        (js-call (expect (bytes->array c)) :toEqual [104 105 33]))
+        (js-call (expect (bytes->array c)) :toEqual [104 105 33])
+        (js-call (expect (bytes-compare (ascii-encode "abc") (ascii-encode "abd"))) :toBe -1)
+        (js-call (expect (bytes-index-of (utf8-encode "header\r\n\r\nbody") "\r\n\r\n")) :toBe 6)
+        (js-call (expect (bytes-index-of (utf8-encode "ababab") "ab" 2)) :toBe 2)
+        (let ((leBuf (make-bytes 8)))
+          (bytes-set! leBuf 0 1)
+          (js-call (expect (bytes-get leBuf 0)) :toBe 1)
+          (bytes-write-u32-le leBuf 0 305419896)
+          (js-call (expect (bytes-read-u32-le leBuf 0)) :toBe 305419896)
+          (bytes-write-u32-le leBuf 4 1)
+          (js-call (expect (= (bytes-read-u64-le leBuf 0) (bigint "4600387192"))) :toBe t))
+        (let ((b64 (bytes->base64 c)))
+          (js-call (expect b64) :toBe "aGkh")
+          (js-call (expect (bytes-equal? (base64->bytes b64) c)) :toBe t)))
 
       ;; bigint
       (let ((big (bi+ (bigint "9007199254740991") (bigint 10))))
@@ -217,13 +455,53 @@
         (js-call (expect (json-stringify parsedKw :sort-keys t)) :toBe "{\"a\":[1,3],\"b\":2}"))
       (js-call (expect (err? (json-parse-result "{bad"))) :toBe t)
 
-      ;; script-utils
+      ;; script-utils & script ergonomics
       (js-call (expect (count [1 2 3])) :toBe 3)
       (js-call (expect (every (lambda (x) (> x 0)) [1 2 3])) :toBe t)
       (js-call (expect (re-test (re-pattern "^el.+t$") "eliscript")) :toBe t)
       (js-call (expect (assert-eq {:a 1} {:a 1})) :toBe t)
       (js-call (expect (assert-ne 1 2)) :toBe t)
+      (js-call (expect (assert-match "eliscript-v1" "^eliscript")) :toBe t)
+      (await (assert-rejects (lambda () (Promise/reject (new globalThis.Error "boom-async"))) "boom-async"))
       (js-call (expect (get (assert-throws (lambda () (fail "boom"))) :message)) :toBe "boom")
+      (js-call (expect (string? "x")) :toBe t)
+      (js-call (expect (number? 1.5)) :toBe t)
+      (js-call (expect (boolean? false)) :toBe t)
+      (js-call (expect (int? 7)) :toBe t)
+      (js-call (expect (int? 7.5)) :toBe false)
+      (js-call (expect (safe-int? 7)) :toBe t)
+      (js-call (expect (finite-number? 7.5)) :toBe t)
+      (js-call (expect (fn? assert-match)) :toBe t)
+      (js-call (expect (parse-int "0x2a")) :toBe 42)
+      (js-call (expect (parse-int "12xyz")) :toBeNull)
+      (js-call (expect (parse-float "3.25")) :toBe 3.25)
+      (js-call (expect (parse-float "not-num")) :toBeNull)
+      (js-call (expect (char-from-code 65)) :toBe "A")
+      (js-call (expect (code-point->string 65)) :toBe "A")
+      (js-call (expect (floor 3.9)) :toBe 3)
+      (js-call (expect (ceil 3.1)) :toBe 4)
+      (js-call (expect (round 3.6)) :toBe 4)
+      (js-call (expect (abs -5)) :toBe 5)
+      (js-call (expect (min 3 1 2)) :toBe 1)
+      (js-call (expect (max 3 1 2)) :toBe 3)
+      (js-call (expect (pow 2 4)) :toBe 16)
+      (js-call (expect (number? (log 1))) :toBe t)
+      (js-call (expect (number? (exp 0))) :toBe t)
+      (js-call (expect (index-of "abcabc" "bc")) :toBe 1)
+      (js-call (expect (last-index-of "abcabc" "bc")) :toBe 4)
+      (js-call (expect (repeat 3 "ab")) :toBe "ababab")
+      (let* ((s1 (set [1 2]))
+             (s2 (set [2 3]))
+             (hs (hash-set "a" "b")))
+        (js-call (expect (isSet hs)) :toBe t)
+        (js-call (expect (count (union s1 s2))) :toBe 3)
+        (js-call (expect (count (intersection s1 s2))) :toBe 1)
+        (js-call (expect (count (difference s1 s2))) :toBe 1))
+      (js-call (expect (> (now-ms) 0)) :toBe t)
+      (js-call (expect (re-test (re-pattern "^\\d{4}-") (now-iso))) :toBe t)
+      (js-call (expect (fn? println)) :toBe t)
+      (js-call (expect (fn? eprintln)) :toBe t)
+      (await (sleep 5))
 
       ;; eliscript/script pure-barrel tree-shaking in eliscript-build
       (let* ((shakeDir (join workDir "script-shake"))

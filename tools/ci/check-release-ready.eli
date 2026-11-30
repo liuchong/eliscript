@@ -1,11 +1,11 @@
 (module tools.ci.check-release-ready
   (import "../../dist/stdlib/script.mjs"
-    assoc conj count filter first join json-stringify lookup mapv re-pattern re-test reduce rest sort-by trim vector?)
+    assoc conj count fail filter first join json-parse json-stringify lookup map? mapv
+    re-pattern re-test reduce sort-by string? trim vector?)
   (import "../../dist/stdlib/interop/js.mjs" from-js to-js to-js-object)
   (import "../../platform/exec.mjs" exec-sync)
-  (import "../../platform/fs.mjs" exists? realpath)
   (import "../../platform/path.mjs" path-resolve)
-  (import "../../platform/process.mjs" argv raw-argv set-exit-code write-stderr write-stdout)
+  (import "../../platform/process.mjs" argv main-module? set-exit-code write-stderr write-stdout)
 
   (defconst required-check-names
     ["Compatibility" "Browser compatibility" "Compiler bootstrap and final outputs" "Pages"])
@@ -14,67 +14,79 @@
     (to-js-object (hash-map "deep" t)))
 
   (defconst requiredReleaseChecks
-    (Object/freeze (to-js required-check-names)))
+    (to-js required-check-names))
 
   (defun format-run-state (latest)
     (if (nil? latest)
         "missing"
       (str (or (lookup latest "status") "") "/" (or (lookup latest "conclusion") ""))))
 
-  (defun validateReleaseReadiness (revision runs &optional options-input)
-    (unless (and (= (value-type revision) "string")
-                 (re-test (re-pattern "^[0-9a-f]{40}$") revision)
-                 (Array/isArray runs))
-      (throw (globalThis/TypeError "release readiness requires an exact commit and workflow runs")))
-    (let* ((runs-vec (from-js runs deep-conversion-options))
-           (opts-map (if (and options-input (= (value-type options-input) "object") (not (Array/isArray options-input)))
-                         (from-js options-input)
-                       (hash-map)))
-           (allow-local-verified (= (lookup opts-map "allowLocalVerifiedGate") t))
-           (acc (reduce
-                  required-check-names
-                  (lambda (state name)
-                    (let* ((matching (filter
-                                       (lambda (run)
-                                         (and (= (lookup run "headSha") revision)
-                                              (= (lookup run "name") name)))
-                                       runs-vec))
-                           (sorted (sort-by (lambda (run) (- (lookup run "databaseId"))) matching))
-                           (latest (first sorted))
-                           (status (when latest (lookup latest "status")))
-                           (conclusion (when latest (lookup latest "conclusion"))))
-                      (cond
-                        ((and latest (= status "completed") (= conclusion "success"))
-                         (assoc state :accepted
-                           (conj (lookup state :accepted)
-                             (hash-map "name" name "runId" (lookup latest "databaseId")))))
-                        ((and allow-local-verified
-                              (/= name "Pages")
-                              (or (nil? latest) (= status "completed")))
-                         (assoc state :waived
-                           (conj (lookup state :waived)
-                             (hash-map "name" name "state" (format-run-state latest)))))
-                        (t
-                         (assoc state :failures
-                           (conj (lookup state :failures)
-                             (str name ": " (format-run-state latest))))))))
-                  (hash-map :accepted [] :waived [] :failures [])))
-           (failures (lookup acc :failures))
-           (accepted (lookup acc :accepted))
-           (waived (lookup acc :waived)))
-      (when (> (count failures) 0)
-        (throw (globalThis/Error
-                 (str "npm publication blocked: required CI has not passed for " revision "\n"
-                      (join "\n" failures)))))
-      (to-js-object
+  (defun validate-release-map (revision runs &optional options-input)
+    (let ((runs-vec (if (vector? runs) runs (from-js runs deep-conversion-options))))
+      (unless (and (string? revision)
+                   (re-test (re-pattern "^[0-9a-f]{40}$") revision)
+                   (vector? runs-vec))
+        (fail "release readiness requires an exact commit and workflow runs" :type-error))
+      (let* ((opts-map (cond
+                         ((map? options-input) options-input)
+                         ((and (not (nil? options-input))
+                               (not (undefined? options-input))
+                               (= (value-type options-input) "object"))
+                          (from-js options-input))
+                         (t (hash-map))))
+             (allow-local-verified (= (lookup opts-map "allowLocalVerifiedGate") t))
+             (acc (reduce
+                    required-check-names
+                    (lambda (state name)
+                      (let* ((matching (filter
+                                         (lambda (run)
+                                           (and (= (lookup run "headSha") revision)
+                                                (= (lookup run "name") name)))
+                                         runs-vec))
+                             (sorted (sort-by (lambda (run) (- (lookup run "databaseId"))) matching))
+                             (latest (first sorted))
+                             (status (when latest (lookup latest "status")))
+                             (conclusion (when latest (lookup latest "conclusion"))))
+                        (cond
+                          ((and latest (= status "completed") (= conclusion "success"))
+                           (assoc state :accepted
+                             (conj (lookup state :accepted)
+                               (hash-map "name" name "runId" (lookup latest "databaseId")))))
+                          ((and allow-local-verified
+                                (/= name "Pages")
+                                (or (nil? latest) (= status "completed")))
+                           (assoc state :waived
+                             (conj (lookup state :waived)
+                               (hash-map "name" name "state" (format-run-state latest)))))
+                          (t
+                           (assoc state :failures
+                             (conj (lookup state :failures)
+                               (str name ": " (format-run-state latest))))))))
+                    (hash-map :accepted [] :waived [] :failures [])))
+             (failures (lookup acc :failures))
+             (accepted (lookup acc :accepted))
+             (waived (lookup acc :waived)))
+        (when (> (count failures) 0)
+          (fail
+            (str "npm publication blocked: required CI has not passed for " revision "\n"
+                 (join "\n" failures))))
         (if allow-local-verified
             (hash-map "revision" revision
-              "checks" (mapv to-js-object accepted)
+              "checks" accepted
               "localVerifiedGate" t
-              "waived" (mapv to-js-object waived))
+              "waived" waived)
           (hash-map "revision" revision
-            "checks" (mapv to-js-object accepted)))
-        deep-conversion-options)))
+            "checks" accepted)))))
+
+  (defun release-map->js (result-map)
+    (let* ((base (assoc result-map "checks" (mapv to-js-object (lookup result-map "checks"))))
+           (with-waived (if (lookup result-map "localVerifiedGate")
+                            (assoc base "waived" (mapv to-js-object (lookup result-map "waived")))
+                          base)))
+      (to-js-object with-waived deep-conversion-options)))
+
+  (defun validateReleaseReadiness (revision runs &optional options-input)
+    (release-map->js (validate-release-map revision runs options-input)))
 
   (defun checked-json (command arguments root)
     (let ((result (exec-sync command arguments
@@ -82,39 +94,37 @@
                     :timeout-ms 30000
                     :max-buffer 4194304)))
       (unless (lookup result :ok?)
-        (throw (globalThis/Error "release readiness could not read authoritative GitHub CI state")))
-      (JSON/parse (lookup result :stdout))))
+        (fail "release readiness could not read authoritative GitHub CI state"))
+      (json-parse (lookup result :stdout) :key-fn :string)))
 
   (defun main (&optional argv-input)
     (let* ((args-vec (cond
-                       ((Array/isArray argv-input) (from-js argv-input))
                        ((vector? argv-input) argv-input)
+                       ((and (not (nil? argv-input)) (not (undefined? argv-input)))
+                        (let ((converted (from-js argv-input)))
+                          (if (vector? converted) converted (argv))))
                        (t (argv))))
            (unknown (filter (lambda (flag) (/= flag "--allow-local-verified-gate")) args-vec)))
       (when (> (count unknown) 0)
-        (throw (globalThis/TypeError (str "unknown argument: " (first unknown)))))
+        (fail (str "unknown argument: " (first unknown)) :type-error))
       (let* ((root (path-resolve (module-dir) "../.."))
              (git (exec-sync "git" ["rev-parse" "HEAD"] :cwd root :timeout-ms 10000)))
         (unless (lookup git :ok?)
-          (throw (globalThis/Error "release commit cannot be resolved")))
+          (fail "release commit cannot be resolved"))
         (let* ((revision (trim (lookup git :stdout)))
                (runs (checked-json "gh" ["run" "list" "--commit" revision "--limit" "100" "--json"
                                          "databaseId,name,status,conclusion,headSha"] root))
                (allow-gate false))
           (filter (lambda (flag) (when (= flag "--allow-local-verified-gate") (setq allow-gate t)) false) args-vec)
-          (let ((result (validateReleaseReadiness revision runs
-                          (to-js-object (hash-map "allowLocalVerifiedGate" allow-gate)))))
-            (write-stdout (str (JSON/stringify result) "\n"))
-            result)))))
+          (let ((result-map (validate-release-map revision runs (hash-map "allowLocalVerifiedGate" allow-gate))))
+            (write-stdout (str (json-stringify result-map) "\n"))
+            (release-map->js result-map))))))
 
-  (let ((entry (first (rest (raw-argv)))))
-    (when (and (= (value-type entry) "string")
-               (exists? (path-resolve entry))
-               (= (realpath (path-resolve entry)) (realpath (module-file))))
-      (try
-        (main)
-        (catch error
-          (write-stderr (str (or (get error :message) (str error)) "\n"))
-          (set-exit-code 1)))))
+  (when (main-module? (module-file))
+    (try
+      (main)
+      (catch error
+        (write-stderr (str (or (get error :message) (str error)) "\n"))
+        (set-exit-code 1))))
 
   (export requiredReleaseChecks validateReleaseReadiness main))

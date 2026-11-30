@@ -10,8 +10,8 @@ then pass the resulting frozen token only to code that needs that authority.
 
 All platform modules in this directory (`browser.eli`, `http.eli`, `worker.eli`,
 and the CLI automation modules `cli.eli`, `crypto.eli`, `exec.eli`, `fs.eli`,
-`path.eli`, and `process.eli`, alongside the host runtime adapters `bun.mjs`,
-`node.mjs`, and `deno.mjs`) are maintained as `.eli` sources in Git and
+`net.eli`, `path.eli`, `process.eli`, and `zlib.eli`, alongside the host runtime
+adapters `bun.mjs`, `node.mjs`, and `deno.mjs`) are maintained as `.eli` sources in Git and
 materialized/compiled to `.mjs` during `make bootstrap-backends` (with zero
 tracked `.mjs` files in the repository). Both extensionless package subpath
 imports (`(import "eliscript/platform/browser" ...)`,
@@ -73,17 +73,20 @@ APIs (`worker.eli`). Exact semantics and limitations are specified in
 ## CLI Scripting Modules
 
 For command-line tools and repository automation running directly on Bun or
-Node (`eliscript-run` or `eliscript-build`), six pure-Lisp boundary packages wrap
-host `node:*` APIs and accept/return persistent Vectors, persistent Maps,
+Node (`eliscript-run` or `eliscript-build`), pure-Lisp boundary packages wrap
+host `node:*` and Web APIs and accept/return persistent Vectors, persistent Maps,
 `Uint8Array` bytes, and `eliscript/result` values without exposing raw `js-*`
 helpers in user scripts:
 
-- `eliscript/platform/path`: pure path resolution, joining, normalization, and `file://` URL conversion (`path-join`, `path-resolve`, `path-dirname`, `path-basename`, `path-extname`, `path-relative`, `path-normalize`, `path-absolute?`, `path-file-url->path`, `path-sep`).
-- `eliscript/platform/fs`: bounded UTF-8/binary reads (`read-text`, `read-bytes`), atomic text writes (`write-text-atomic`), stat/lstat persistent records, directory traversal (`read-dir`), `mkdir`, `mkdtemp`, `copy-file`, `rename`, and `rm`.
-- `eliscript/platform/process`: `argv`, `raw-argv`, `cwd`, persistent `env`, `env-get`, `env-require`, `platform`, `arch`, `pid`, `executable-path`, `hrtime-ns`, `write-stdout`, `write-stderr`, `set-exit-code`, and `exit`.
-- `eliscript/platform/exec`: synchronous and asynchronous subprocess execution (`exec-sync`, `exec-async`, `exec-bounded` with wall-clock timeouts and captured-byte caps).
+- `eliscript/platform/path`: pure path resolution, joining, normalization, and `file://` URL conversion (`path-join`, `path-resolve`, `path-dirname`, `path-basename`, `path-extname`, `path-relative`, `path-normalize`, `path-absolute?`, `path-file-url->path`, `path->file-url`, `path-sep`, `path-delimiter`).
+- `eliscript/platform/fs`: bounded UTF-8/binary reads (`read-text`, `read-bytes`), `:mode`-aware & atomic writes (`write-bytes-atomic`, `write-text-atomic`, `fsync`), `stat`/`lstat` (`:mode`, `:ino`, `:dev`), `read-dir`, `copy-dir` (with `:filter`), `chmod`, `symlink`, `readlink`, `hardlink`, `access?`, `executable?`, `mkdir`, `mkdtemp`, `copy-file`, `rename`, `rmdir`, and `rm`.
+- `eliscript/platform/process`: `argv`, `raw-argv`, `cwd`, `chdir`, persistent `env`, `env-get`, `env-require`, `env-set`, `env-unset`, `kill`, `tmpdir`, `homedir`, `cpu-count`, `os-type`, `os-release`, `runtime-version`, `on-signal`, `entry-file`, `project-root`, `main-module?`, `platform`, `arch`, `pid`, `executable-path`, `hrtime-ns`, `write-stdout`, `write-stderr`, `write-stdout-bytes`, `write-stderr-bytes`, `set-exit-code`, and `exit`.
+- `eliscript/platform/exec`: synchronous/bounded process execution (`exec-sync`, `exec-async`, `exec-bounded` with `:stdio`, `:detached` process-group cleanup, `:kill-signal`, `:elapsed-ns`) plus interactive `spawn` handles (`child-pid`, `child-write`, `child-close-stdin`, `child-read-stdout`, `child-read-stderr`, `child-read-line`, `child-wait`, `child-kill`, `child-alive?`).
 - `eliscript/platform/crypto`: `sha256-hex`, `sha512-hex`, streaming `sha256-file`, `random-bytes`, and `random-uuid`.
 - `eliscript/platform/cli`: declarative command-line option/positional flag parsing (`parse-cli-args`, `cli-help-text`).
+- `eliscript/platform/zlib`: binary compression and decompression (`deflate`, `inflate`, `gzip`, `gunzip`).
+- `eliscript/platform/http`: preserves standalone `globals` / `readHttpGlobal` while adding async `http-request`, loopback HTTP/WebSocket `http-serve`, and WebSocket helpers (`ws-connect`, `ws-send`, `ws-receive`, `ws-close`, `ws-on-message`, `ws-on-close`).
+- `eliscript/platform/net`: TCP probing, client sockets, and loopback/server listeners (`tcp-probe`, `tcp-connect`, `tcp-listen`, `tcp-write`, `tcp-read`, `tcp-end`, `tcp-close`, `tcp-address`, `tcp-server-close`).
 
 See [0191](../specs/0191-pure-lisp-script-platform-and-cli-runner.md) for the
 complete contract and option maps.

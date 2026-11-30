@@ -1,4 +1,9 @@
 (module platform.process
+  (import "node:fs" existsSync realpathSync)
+  (import "node:os" :as node-os)
+  (import "node:path" dirname resolve join)
+  (import "node:url" fileURLToPath)
+  (import "../runtime/core/identifier.mjs" isKeyword qualifiedIdentifierName)
   (import "../runtime/core/map.mjs" EMPTY_MAP PersistentHashMap)
   (import "../runtime/core/vector.mjs" PersistentVector)
 
@@ -42,8 +47,27 @@
           val
         (throw (new globalThis/Error (str "missing required environment variable: " name))))))
 
+  (defun env-set (name value)
+    (unless (and (= (value-type name) "string") (> (js-length name) 0))
+      (throw (new globalThis/TypeError "env-set expects a non-empty variable name string")))
+    (let ((s (str value)))
+      (put (get globalThis/process :env) name s)
+      s))
+
+  (defun env-unset (name)
+    (unless (and (= (value-type name) "string") (> (js-length name) 0))
+      (throw (new globalThis/TypeError "env-unset expects a non-empty variable name string")))
+    (Reflect/deleteProperty (get globalThis/process :env) name)
+    nil)
+
   (defun cwd ()
     (js-call globalThis/process :cwd))
+
+  (defun chdir (dir)
+    (unless (and (= (value-type dir) "string") (> (js-length dir) 0))
+      (throw (new globalThis/TypeError "chdir expects a non-empty directory string")))
+    (js-call globalThis/process :chdir dir)
+    dir)
 
   (defun platform ()
     (get globalThis/process :platform))
@@ -53,6 +77,16 @@
 
   (defun pid ()
     (get globalThis/process :pid))
+
+  (defun kill (target-pid &optional signal)
+    (unless (Number/isSafeInteger target-pid)
+      (throw (new globalThis/TypeError "kill expects a safe integer pid")))
+    (let ((sig (cond
+                 ((or (nil? signal) (undefined? signal)) "SIGTERM")
+                 ((isKeyword signal) (qualifiedIdentifierName signal))
+                 ((or (= (value-type signal) "string") (Number/isSafeInteger signal)) signal)
+                 (t (throw (new globalThis/TypeError "kill signal must be a string, keyword, or integer"))))))
+      (js-call globalThis/process :kill target-pid sig)))
 
   (defun exit (&optional code)
     (if (or (nil? code) (undefined? code))
@@ -78,22 +112,129 @@
       (throw (new globalThis/TypeError "write-stderr expects a string")))
     (js-call (get globalThis/process :stderr) :write text))
 
+  (defun write-stdout-bytes (data)
+    (unless (js* "data instanceof globalThis.Uint8Array")
+      (throw (new globalThis/TypeError "write-stdout-bytes expects a Uint8Array")))
+    (js-call (get globalThis/process :stdout) :write data))
+
+  (defun write-stderr-bytes (data)
+    (unless (js* "data instanceof globalThis.Uint8Array")
+      (throw (new globalThis/TypeError "write-stderr-bytes expects a Uint8Array")))
+    (js-call (get globalThis/process :stderr) :write data))
+
+  (defun on-signal (signal handler)
+    (let ((sig (cond
+                 ((isKeyword signal) (qualifiedIdentifierName signal))
+                 ((and (= (value-type signal) "string") (> (js-length signal) 0)) signal)
+                 (t (throw (new globalThis/TypeError "on-signal expects a signal string or keyword"))))))
+      (unless (= (value-type handler) "function")
+        (throw (new globalThis/TypeError "on-signal expects a handler function")))
+      (let ((listener (lambda (s) (funcall handler s))))
+        (js-call globalThis/process :on sig listener)
+        (lambda ()
+          (js-call globalThis/process :off sig listener)
+          nil))))
+
+  (defun tmpdir ()
+    (js-call node-os :tmpdir))
+
+  (defun homedir ()
+    (js-call node-os :homedir))
+
+  (defun cpu-count ()
+    (if (= (value-type (get node-os :availableParallelism)) "function")
+        (js-call node-os :availableParallelism)
+      (let ((cpus (js-call node-os :cpus)))
+        (if (globalThis/Array.isArray cpus) (js-length cpus) 1))))
+
+  (defun os-type ()
+    (js-call node-os :type))
+
+  (defun os-release ()
+    (js-call node-os :release))
+
+  (defun runtime-version ()
+    (let ((versions (get globalThis/process :versions)))
+      (if (and versions (not (undefined? (get versions :bun))))
+          (str "bun/" (get versions :bun))
+        (str "node/" (get globalThis/process :version)))))
+
   (defun hrtime-ns ()
     (js-call (get globalThis/process :hrtime) :bigint))
+
+  (defun normalize-file-path (p)
+    (let* ((raw (if (js-call p :startsWith "file://") (fileURLToPath p) p))
+           (abs (resolve raw)))
+      (if (existsSync abs) (realpathSync abs) abs)))
+
+  (defun entry-file ()
+    (let ((env-entry (env-get "ELISCRIPT_ENTRY_FILE")))
+      (if (and (= (value-type env-entry) "string") (> (js-length env-entry) 0))
+          (normalize-file-path env-entry)
+        (let ((arg1 (aref (get globalThis/process :argv) 1)))
+          (if (and (= (value-type arg1) "string") (> (js-length arg1) 0))
+              (normalize-file-path arg1)
+            nil)))))
+
+  (defun project-root ()
+    (let ((env-root (env-get "ELISCRIPT_PROJECT_ROOT")))
+      (if (and (= (value-type env-root) "string") (> (js-length env-root) 0))
+          (normalize-file-path env-root)
+        (let ((ef (entry-file)))
+          (if (nil? ef)
+              nil
+            (let ((cursor (dirname ef))
+                  (found nil))
+              (while (and (nil? found) cursor)
+                (if (or (existsSync (join cursor "eliscript.json"))
+                        (existsSync (join cursor "package.json"))
+                        (existsSync (join cursor ".git")))
+                    (setq found cursor)
+                  (let ((parent (dirname cursor)))
+                    (if (= parent cursor)
+                        (setq cursor nil)
+                      (setq cursor parent)))))
+              (if found found (dirname ef))))))))
+
+  (defun main-module? (module-file-path)
+    (if (not (and (= (value-type module-file-path) "string") (> (js-length module-file-path) 0)))
+        false
+      (let ((norm-mod (normalize-file-path module-file-path))
+            (ef (entry-file))
+            (arg1 (aref (get globalThis/process :argv) 1)))
+        (or (and (not (nil? ef)) (= norm-mod ef))
+            (and (= (value-type arg1) "string") (> (js-length arg1) 0)
+                 (= norm-mod (normalize-file-path arg1)))))))
 
   (export
     arch
     argv
+    chdir
+    cpu-count
     cwd
+    entry-file
     env
     env-get
     env-require
+    env-set
+    env-unset
     executable-path
     exit
+    homedir
     hrtime-ns
+    kill
+    main-module?
+    on-signal
+    os-release
+    os-type
     pid
     platform
+    project-root
     raw-argv
+    runtime-version
     set-exit-code
+    tmpdir
     write-stderr
-    write-stdout))
+    write-stderr-bytes
+    write-stdout
+    write-stdout-bytes))

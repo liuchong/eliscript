@@ -52,7 +52,10 @@
         (js-array (keyword "file?") (js-call st :isFile))
         (js-array (keyword "dir?") (js-call st :isDirectory))
         (js-array (keyword "symlink?") (js-call st :isSymbolicLink))
-        (js-array (keyword "mtime-ms") (get st :mtimeMs)))))
+        (js-array (keyword "mtime-ms") (get st :mtimeMs))
+        (js-array (keyword "mode") (get st :mode))
+        (js-array (keyword "ino") (get st :ino))
+        (js-array (keyword "dev") (get st :dev)))))
 
   (defun stat (p)
     (ensure-path p "stat path")
@@ -124,18 +127,30 @@
            (decoder (new globalThis/TextDecoder "utf-8" (js-object :fatal fatal :ignoreBOM ignore-bom))))
       (js-call decoder :decode bytes)))
 
-  (defun write-bytes (p data &rest _opt-args)
+  (defun write-bytes (p data &rest opt-args)
     (ensure-path p "write-bytes path")
     (unless (js* "data instanceof globalThis.Uint8Array")
       (throw (new globalThis/TypeError "write-bytes expects a Uint8Array")))
-    (js-call fs :writeFileSync p data)
+    (let* ((opts (normalize-options opt-args))
+           (mode (get opts "mode")))
+      (if (Number/isSafeInteger mode)
+          (progn
+            (js-call fs :writeFileSync p data (js-object :mode mode))
+            (js-call fs :chmodSync p mode))
+        (js-call fs :writeFileSync p data)))
     nil)
 
-  (defun write-text (p content &rest _opt-args)
+  (defun write-text (p content &rest opt-args)
     (ensure-path p "write-text path")
     (unless (= (value-type content) "string")
       (throw (new globalThis/TypeError "write-text expects string content")))
-    (js-call fs :writeFileSync p content "utf8")
+    (let* ((opts (normalize-options opt-args))
+           (mode (get opts "mode")))
+      (if (Number/isSafeInteger mode)
+          (progn
+            (js-call fs :writeFileSync p content (js-object :encoding "utf8" :mode mode))
+            (js-call fs :chmodSync p mode))
+        (js-call fs :writeFileSync p content "utf8")))
     nil)
 
   (defun append-text (p content)
@@ -145,17 +160,16 @@
     (js-call fs :appendFileSync p content "utf8")
     nil)
 
-  (defun write-text-atomic (p content &rest opt-args)
-    (ensure-path p "write-text-atomic path")
-    (unless (= (value-type content) "string")
-      (throw (new globalThis/TypeError "write-text-atomic expects string content")))
+  (defun write-bytes-atomic (p bytes &rest opt-args)
+    (ensure-path p "write-bytes-atomic path")
+    (unless (js* "bytes instanceof globalThis.Uint8Array")
+      (throw (new globalThis/TypeError "write-bytes-atomic expects a Uint8Array")))
     (let* ((opts (normalize-options opt-args))
            (mode (get opts "mode"))
            (parent (dirname p))
            (base (basename p))
            (rand (js-call (js-call (Math/random) :toString 36) :slice 2))
            (tmp (join parent (str "." base ".tmp." (get globalThis/process :pid) "." rand)))
-           (bytes (js-call text-encoder :encode content))
            (fd nil))
       (try
         (setq fd (js-call fs :openSync tmp "wx" (if (Number/isSafeInteger mode) mode 420)))
@@ -173,6 +187,13 @@
             (try (js-call fs :closeSync fd) (catch _e nil)))
           (try (js-call fs :rmSync tmp (js-object :force t)) (catch _e nil))
           (throw error)))))
+
+  (defun write-text-atomic (p content &rest opt-args)
+    (ensure-path p "write-text-atomic path")
+    (unless (= (value-type content) "string")
+      (throw (new globalThis/TypeError "write-text-atomic expects string content")))
+    (let ((bytes (js-call text-encoder :encode content)))
+      (apply write-bytes-atomic (js-cons p (js-cons bytes opt-args)))))
 
   (defun mkdir (p &rest opt-args)
     (ensure-path p "mkdir path")
@@ -228,6 +249,101 @@
     (js-call fs :copyFileSync src dst)
     nil)
 
+  (defun copy-dir (src dst &rest opt-args)
+    (ensure-path src "copy-dir src")
+    (ensure-path dst "copy-dir dst")
+    (unless (dir? src)
+      (throw (new globalThis/Error (str "copy-dir source is not a directory: " src))))
+    (let* ((opts (normalize-options opt-args))
+           (force-opt (if (Object/hasOwn opts "force") (truthy? (get opts "force")) t))
+           (deref (truthy? (get opts "dereference")))
+           (error-on-exist (truthy? (get opts "error-on-exist")))
+           (filter-fn (get opts "filter"))
+           (cp-opts (js-object
+                      :recursive t
+                      :force force-opt
+                      :dereference deref
+                      :errorOnExist error-on-exist)))
+      (when (and filter-fn (not (undefined? filter-fn)))
+        (unless (= (value-type filter-fn) "function")
+          (throw (new globalThis/TypeError "copy-dir :filter must be a function")))
+        (put cp-opts :filter (lambda (s d) (truthy? (funcall filter-fn s d)))))
+      (js-call fs :cpSync src dst cp-opts)
+      nil))
+
+  (defun chmod (p mode)
+    (ensure-path p "chmod path")
+    (unless (Number/isSafeInteger mode)
+      (throw (new globalThis/TypeError "chmod mode must be an integer")))
+    (js-call fs :chmodSync p mode)
+    nil)
+
+  (defun symlink (target link-path &optional link-type)
+    (ensure-path target "symlink target")
+    (ensure-path link-path "symlink path")
+    (let ((type-arg (cond
+                      ((or (nil? link-type) (undefined? link-type)) undefined)
+                      ((isKeyword link-type) (qualifiedIdentifierName link-type))
+                      ((= (value-type link-type) "string") link-type)
+                      (t (throw (new globalThis/TypeError "symlink type must be a string or keyword"))))))
+      (if (undefined? type-arg)
+          (js-call fs :symlinkSync target link-path)
+        (js-call fs :symlinkSync target link-path type-arg)))
+    nil)
+
+  (defun readlink (p)
+    (ensure-path p "readlink path")
+    (js-call fs :readlinkSync p))
+
+  (defun hardlink (existing-path new-path)
+    (ensure-path existing-path "hardlink existing-path")
+    (ensure-path new-path "hardlink new-path")
+    (js-call fs :linkSync existing-path new-path)
+    nil)
+
+  (defun resolve-access-mode (mode)
+    (let ((consts (get fs :constants)))
+      (cond
+        ((or (nil? mode) (undefined? mode)) (get consts :F_OK))
+        ((Number/isSafeInteger mode) mode)
+        ((or (= mode "exists") (and (isKeyword mode) (= (qualifiedIdentifierName mode) "exists"))) (get consts :F_OK))
+        ((or (= mode "read") (and (isKeyword mode) (= (qualifiedIdentifierName mode) "read"))) (get consts :R_OK))
+        ((or (= mode "write") (and (isKeyword mode) (= (qualifiedIdentifierName mode) "write"))) (get consts :W_OK))
+        ((or (= mode "exec") (= mode "execute")
+             (and (isKeyword mode)
+                  (or (= (qualifiedIdentifierName mode) "exec") (= (qualifiedIdentifierName mode) "execute"))))
+         (get consts :X_OK))
+        (t (throw (new globalThis/TypeError "access? mode must be :exists, :read, :write, :exec, or an integer"))))))
+
+  (defun access? (p &optional mode)
+    (ensure-path p "access? path")
+    (let ((mask (resolve-access-mode mode)))
+      (try
+        (js-call fs :accessSync p mask)
+        t
+        (catch _err false))))
+
+  (defun executable? (p)
+    (ensure-path p "executable? path")
+    (and (file? p) (access? p :exec)))
+
+  (defun fsync (p)
+    (ensure-path p "fsync path")
+    (let ((fd (js-call fs :openSync p "r")))
+      (try
+        (js-call fs :fsyncSync fd)
+        nil
+        (finally (try (js-call fs :closeSync fd) (catch _e nil))))))
+
+  (defun rmdir (p &rest opt-args)
+    (ensure-path p "rmdir path")
+    (let* ((opts (normalize-options opt-args))
+           (recursive (truthy? (get opts "recursive"))))
+      (if recursive
+          (js-call fs :rmSync p (js-object :recursive t :force false))
+        (js-call fs :rmdirSync p))
+      nil))
+
   (defun rename (src dst)
     (ensure-path src "rename src")
     (ensure-path dst "rename dst")
@@ -235,22 +351,32 @@
     nil)
 
   (export
+    access?
     append-text
+    chmod
+    copy-dir
     copy-file
     dir?
+    executable?
     exists?
     file?
+    fsync
+    hardlink
     lstat
     mkdir
     mkdtemp
     read-bytes
     read-dir
     read-text
+    readlink
     realpath
     rename
     rm
+    rmdir
     stat
+    symlink
     symlink?
     write-bytes
+    write-bytes-atomic
     write-text
     write-text-atomic))

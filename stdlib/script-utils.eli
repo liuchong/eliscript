@@ -11,6 +11,7 @@
   (import "./portable/identifier.mjs" :as PortableId)
   (import "./result.mjs" err? ok result-payload)
   (import "./seq.mjs" every?)
+  (import "./set.mjs" :as SetMod)
   (import "./regex.mjs" re-find re-seq regex)
 
   (defun count (coll)
@@ -18,6 +19,9 @@
 
   (defun every (pred coll)
     (every? pred coll))
+
+  (defun hash-set (&rest items)
+    (SetMod/set items))
 
   (defun entries (m)
     (let ((out (js-array)))
@@ -33,6 +37,108 @@
     (if (nil? from)
         to
       (Transducer/into to from)))
+
+  (defun string? (v)
+    (= (value-type v) "string"))
+
+  (defun number? (v)
+    (= (value-type v) "number"))
+
+  (defun boolean? (v)
+    (= (value-type v) "boolean"))
+
+  (defun int? (v)
+    (and (= (value-type v) "number") (Number/isInteger v)))
+
+  (defun safe-int? (v)
+    (Number/isSafeInteger v))
+
+  (defun finite-number? (v)
+    (Number/isFinite v))
+
+  (defun fn? (v)
+    (= (value-type v) "function"))
+
+  (defun parse-int (text &optional radix)
+    (cond
+      ((Number/isSafeInteger text) text)
+      ((not (= (value-type text) "string")) nil)
+      (t
+       (let ((trimmed (js-call text :trim)))
+         (if (= (js-length trimmed) 0)
+             nil
+           (let ((base (cond
+                         ((or (nil? radix) (undefined? radix))
+                          (if (js-call (new globalThis/RegExp "^[+-]?0[xX][0-9a-fA-F]+$") :test trimmed)
+                              16
+                            10))
+                         ((and (Number/isSafeInteger radix) (>= radix 2) (<= radix 36)) radix)
+                         (t (throw (new globalThis/RangeError (str "parse-int radix must be 2..36: " radix)))))))
+             (let ((valid (cond
+                            ((= base 10) (js-call (new globalThis/RegExp "^[+-]?[0-9]+$") :test trimmed))
+                            ((= base 16) (js-call (new globalThis/RegExp "^[+-]?(?:0[xX])?[0-9a-fA-F]+$") :test trimmed))
+                            (t t))))
+               (if (not valid)
+                   nil
+                 (let ((parsed (globalThis/parseInt trimmed base)))
+                   (if (Number/isNaN parsed) nil parsed))))))))))
+
+  (defun parse-float (text)
+    (cond
+      ((= (value-type text) "number") (if (Number/isNaN text) nil text))
+      ((not (= (value-type text) "string")) nil)
+      (t
+       (let ((trimmed (js-call text :trim)))
+         (if (= (js-length trimmed) 0)
+             nil
+           (let ((parsed (funcall globalThis/Number trimmed)))
+             (if (Number/isNaN parsed) nil parsed)))))))
+
+  (defun char-from-code (code)
+    (unless (and (Number/isSafeInteger code) (>= code 0) (<= code 65535))
+      (throw (new globalThis/RangeError (str "char-from-code expects integer 0..65535: " code))))
+    (globalThis/String.fromCharCode code))
+
+  (defun code-point->string (cp)
+    (unless (and (Number/isSafeInteger cp) (>= cp 0) (<= cp 1114111))
+      (throw (new globalThis/RangeError (str "code-point->string expects integer 0..0x10FFFF: " cp))))
+    (globalThis/String.fromCodePoint cp))
+
+  (defun now-ms ()
+    (Date/now))
+
+  (defun now-iso ()
+    (js-call (new globalThis/Date) :toISOString))
+
+  (defun sleep (ms)
+    (unless (and (= (value-type ms) "number") (Number/isFinite ms) (>= ms 0))
+      (throw (new globalThis/RangeError (str "sleep expects non-negative milliseconds: " ms))))
+    (new globalThis/Promise
+      (lambda (resolve-cb _rej)
+        (globalThis/setTimeout (lambda () (funcall resolve-cb nil)) ms))))
+
+  (defun format-print-args (args)
+    (let ((parts (js-array))
+          (idx 0))
+      (while (< idx (js-length args))
+        (let ((item (aref args idx)))
+          (js-call parts :push (if (= (value-type item) "string") item (str item))))
+        (setq idx (1+ idx)))
+      (str (js-call parts :join " ") "\n")))
+
+  (defun println (&rest args)
+    (let ((line (format-print-args args)))
+      (if (and (not (undefined? globalThis/process)) (get globalThis/process :stdout))
+          (js-call (get globalThis/process :stdout) :write line)
+        (console/log (js-call line :slice 0 -1)))
+      nil))
+
+  (defun eprintln (&rest args)
+    (let ((line (format-print-args args)))
+      (if (and (not (undefined? globalThis/process)) (get globalThis/process :stderr))
+          (js-call (get globalThis/process :stderr) :write line)
+        (console/error (js-call line :slice 0 -1)))
+      nil))
 
   (defun re-pattern (pattern &optional flags)
     (if (or (nil? flags) (undefined? flags))
@@ -57,8 +163,11 @@
       (js-call PersistentVector :from out)))
 
   (defun fail (message &optional data)
-    (let ((err (new globalThis/Error (if (= (value-type message) "string") message (str message)))))
-      (when (and (not (nil? data)) (not (undefined? data)))
+    (let* ((msg (if (= (value-type message) "string") message (str message)))
+           (err (if (and (isKeyword data) (= (keyword "type-error") data))
+                    (new globalThis/TypeError msg)
+                  (new globalThis/Error msg))))
+      (when (and (not (nil? data)) (not (undefined? data)) (not (eq data (keyword "type-error"))))
         (put err :eliscriptData data))
       (throw err)))
 
@@ -78,6 +187,49 @@
       (fail (str (if (and (not (nil? message)) (not (undefined? message))) (str message ": ") "")
                  "expected values to differ: " actual)))
     t)
+
+  (defun assert-match (actual pattern &optional message)
+    (let* ((rx (cond
+                 ((js* "pattern instanceof globalThis.RegExp") pattern)
+                 ((= (value-type pattern) "string") (new globalThis/RegExp pattern "u"))
+                 (t (throw (new globalThis/TypeError "assert-match expects a RegExp or pattern string")))))
+           (text (if (= (value-type actual) "string") actual (str actual))))
+      (unless (js-call rx :test text)
+        (fail (str (if (and (not (nil? message)) (not (undefined? message))) (str message ": ") "")
+                   "expected text to match pattern " rx ", got " (JSON/stringify text))))
+      t))
+
+  (defun error-matches? (err expected)
+    (cond
+      ((or (nil? expected) (undefined? expected)) t)
+      ((= (value-type expected) "string")
+       (let ((msg (if err (or (get err :message) (str err)) "")))
+         (js-call msg :includes expected)))
+      ((js* "expected instanceof globalThis.RegExp")
+       (let ((msg (if err (or (get err :message) (str err)) "")))
+         (js-call expected :test msg)))
+      ((= (value-type expected) "function")
+       (or (and (not (nil? (get expected :prototype))) (js* "err instanceof expected"))
+           (let ((res (funcall expected err)))
+             (not (or (nil? res) (undefined? res) (eq res false))))))
+      (t (equalValues err expected))))
+
+  (defasync assert-rejects (target &optional expected message)
+    (let ((rejected false)
+          (caught nil))
+      (try
+        (await (if (= (value-type target) "function") (funcall target) target))
+        (catch err
+          (setq rejected t)
+          (setq caught err)))
+      (unless rejected
+        (fail (if (and (not (nil? message)) (not (undefined? message)))
+                  message
+                "expected async operation to reject")))
+      (unless (error-matches? caught expected)
+        (fail (str (if (and (not (nil? message)) (not (undefined? message))) (str message ": ") "")
+                   "rejection did not match expectation: " (or (get caught :message) (str caught)))))
+      caught))
 
   (defun assert-throws (thunk &optional message)
     (let ((thrown nil)
@@ -142,18 +294,37 @@
 
   (export
     assert-eq
+    assert-match
     assert-ne
+    assert-rejects
     assert-throws
+    boolean?
+    char-from-code
+    code-point->string
     count
     entries
+    eprintln
     every
     fail
+    finite-number?
+    fn?
+    hash-set
     insist
+    int?
     into
     json-parse
     json-parse-result
     json-stringify
+    now-iso
+    now-ms
+    number?
+    parse-float
+    parse-int
+    println
     re-match
     re-match-all
     re-pattern
-    re-test))
+    re-test
+    safe-int?
+    sleep
+    string?))

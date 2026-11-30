@@ -87,7 +87,8 @@
   macro-capabilities
   macro-file-dependencies
   use-cache
-  configuration)
+  configuration
+  lint)
 
 (defconst eliscript-project-manifest-filename "eliscript-project.json"
   "Filename of the deterministic project build manifest.")
@@ -103,8 +104,21 @@
 
 (defconst eliscript-project--configuration-keys
   '(sourceRoot entries outDir portableEntries
-    macroCapabilities macroFileDependencies cache)
+    macroCapabilities macroFileDependencies cache lint)
   "Complete top-level key set accepted by `eliscript.json'.")
+
+(defconst eliscript-project--lint-keys
+  '(rules allowJsInterop overrides)
+  "Allowed keys in `eliscript.json' lint section.")
+
+(defconst eliscript-project--lint-rule-codes
+  '("ELI-L0001" "ELI-L0002" "ELI-L0003" "ELI-L0004" "ELI-L0005"
+    "ELI-L0006" "ELI-L0007" "ELI-L0008" "ELI-L0009" "ELI-L0010")
+  "Supported static lint rule codes.")
+
+(defconst eliscript-project--lint-levels
+  '("off" "warning" "error")
+  "Supported static lint severity levels.")
 
 (defconst eliscript-project--manifest-keys
   '(format entries modules digest cache)
@@ -190,6 +204,100 @@ FILENAME and KEY identify invalid values in diagnostics."
       (unless (eobp)
         (signal 'json-error '("trailing content after JSON value"))))))
 
+(defun eliscript-project--validate-lint-rules (canonical raw-rules label)
+  "Validate lint rule level mapping RAW-RULES in CANONICAL under LABEL."
+  (unless (and (listp raw-rules)
+               (cl-every #'consp raw-rules))
+    (eliscript-project--configuration-fail
+     canonical "%s must be an object" label))
+  (let (out)
+    (dolist (entry raw-rules)
+      (let ((code (symbol-name (car entry)))
+            (level (cdr entry)))
+        (unless (member code eliscript-project--lint-rule-codes)
+          (eliscript-project--configuration-fail
+           canonical "unknown lint rule code in %s: %s" label code))
+        (unless (and (stringp level)
+                     (member level eliscript-project--lint-levels))
+          (eliscript-project--configuration-fail
+           canonical "invalid severity for %s in %s: %s" code label level))
+        (push (cons code level) out)))
+    (nreverse out)))
+
+(defun eliscript-project--validate-lint-patterns (canonical patterns label require-non-empty)
+  "Validate array of relative lint patterns PATTERNS in CANONICAL."
+  (unless (and (listp patterns)
+               (or (not require-non-empty) patterns)
+               (cl-every #'eliscript-project--safe-relative-path-p patterns))
+    (eliscript-project--configuration-fail
+     canonical "%s must contain only contained relative paths" label))
+  (unless (= (length patterns)
+             (length (delete-dups (copy-sequence patterns))))
+    (eliscript-project--configuration-fail
+     canonical "%s must not contain duplicates" label))
+  (copy-sequence patterns))
+
+(defun eliscript-project--validate-lint-configuration (canonical lint-raw)
+  "Validate and normalize optional LINT-RAW section in CANONICAL."
+  (unless (and (listp lint-raw)
+               (cl-every #'consp lint-raw))
+    (eliscript-project--configuration-fail
+     canonical "lint configuration must be an object"))
+  (let ((unknown
+         (sort
+          (cl-remove-if
+           (lambda (key) (memq key eliscript-project--lint-keys))
+           (mapcar #'car lint-raw))
+          (lambda (left right)
+            (string-lessp (symbol-name left) (symbol-name right))))))
+    (when unknown
+      (eliscript-project--configuration-fail
+       canonical "unknown lint configuration key: %s" (car unknown))))
+  (let* ((rules-raw (assq 'rules lint-raw))
+         (allow-raw (assq 'allowJsInterop lint-raw))
+         (overrides-raw (assq 'overrides lint-raw))
+         (rules (if rules-raw
+                    (eliscript-project--validate-lint-rules
+                     canonical (cdr rules-raw) "lint.rules")
+                  nil))
+         (allow (if allow-raw
+                    (eliscript-project--validate-lint-patterns
+                     canonical (cdr allow-raw) "lint.allowJsInterop" nil)
+                  nil))
+         (overrides
+          (if overrides-raw
+              (let ((items (cdr overrides-raw))
+                    (out nil))
+                (unless (listp items)
+                  (eliscript-project--configuration-fail
+                   canonical "lint.overrides must be an array"))
+                (dolist (item items)
+                  (unless (and (listp item) (cl-every #'consp item))
+                    (eliscript-project--configuration-fail
+                     canonical "lint.overrides entries must be objects"))
+                  (dolist (pair item)
+                    (unless (memq (car pair) '(files rules))
+                      (eliscript-project--configuration-fail
+                       canonical "unknown lint.overrides key: %s" (car pair))))
+                  (let ((files-pair (assq 'files item))
+                        (item-rules-pair (assq 'rules item)))
+                    (unless files-pair
+                      (eliscript-project--configuration-fail
+                       canonical "lint.overrides entry requires files"))
+                    (unless item-rules-pair
+                      (eliscript-project--configuration-fail
+                       canonical "lint.overrides entry requires rules"))
+                    (push (list :files (eliscript-project--validate-lint-patterns
+                                        canonical (cdr files-pair)
+                                        "lint.overrides[].files" t)
+                                :rules (eliscript-project--validate-lint-rules
+                                        canonical (cdr item-rules-pair)
+                                        "lint.overrides[].rules"))
+                          out)))
+                (nreverse out))
+            nil)))
+    (list :rules rules :allow-js-interop allow :overrides overrides)))
+
 (defun eliscript-project-read-configuration (filename)
   "Read and validate a project request from FILENAME."
   (let* ((expanded (expand-file-name filename))
@@ -251,7 +359,11 @@ FILENAME and KEY identify invalid values in diagnostics."
              configuration 'macroFileDependencies nil))
            (cache
             (eliscript-project--configuration-field
-             configuration 'cache t)))
+             configuration 'cache t))
+           (lint-entry (assq 'lint configuration))
+           (lint-config (when lint-entry
+                          (eliscript-project--validate-lint-configuration
+                           canonical (cdr lint-entry)))))
       (unless (and (listp portable-entries)
                    (cl-every
                     (lambda (name)
@@ -338,7 +450,8 @@ FILENAME and KEY identify invalid values in diagnostics."
          :macro-file-dependencies
          (sort macro-file-dependencies #'string-lessp)
          :use-cache (eq cache t)
-         :configuration canonical)))))
+         :configuration canonical
+         :lint lint-config)))))
 
 (defun eliscript-project-execute (request)
   "Execute validated project build REQUEST through the shared operation."

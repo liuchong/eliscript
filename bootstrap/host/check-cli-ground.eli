@@ -5,7 +5,7 @@
   (import "./bun.mjs"
     diagnosticFromError loadCompiler renderDiagnostic requestedDiagnosticFormat)
   (import "./project.mjs" checkProject)
-  (import "./project-cli.mjs" readProjectConfiguration)
+  (import "./project-cli.mjs" parseConfigurationJson readProjectConfiguration)
 
   (defconst usage
     (str "Usage: eliscript-check [OPTIONS] [ENTRY ...]\n\n"
@@ -16,6 +16,8 @@
          "  --stdin-file FILE Use standard input as the current contents of FILE\n"
          "  --lint            Run static lint rules ELI-L0001..ELI-L0010\n"
          "  --no-js-interop   Disallow unscoped js-*/js* forms and node:* imports\n"
+         "  --allow-js-interop PATTERN\n"
+         "                    Allow JS interop in matching relative file or glob\n"
          "  --strict          Fail with non-zero exit status on lint diagnostics\n"
          "  --json            Print the project check report\n"
          "  --diagnostic-format human|json\n"
@@ -31,6 +33,7 @@
           (stdinFile undefined)
           (lint false)
           (noJsInterop false)
+          (allowJsInterop (js-array))
           (strict false)
           (jsonReport false)
           (diagnosticFormat "human")
@@ -67,6 +70,10 @@
             ((= argument "--no-js-interop")
               (setq noJsInterop t)
               (setq lint t))
+            ((= argument "--allow-js-interop")
+              (when (= (js-length argumentsList) 0)
+                (throw (new globalThis.Error (str argument " requires a pattern"))))
+              (js-call allowJsInterop :push (js-call argumentsList :shift)))
             ((= argument "--strict")
               (setq strict t)
               (setq lint t))
@@ -95,6 +102,7 @@
             :stdinFile stdinFile
             :lint lint
             :noJsInterop noJsInterop
+            :allowJsInterop allowJsInterop
             :strict strict
             :jsonReport jsonReport
             :diagnosticFormat diagnosticFormat)))))
@@ -110,11 +118,17 @@
                            (get actual-options :compiler)))
                (request nil))
           (if (not (undefined? (get parsed :configuration)))
-            (let ((configured (await (readProjectConfiguration (get parsed :configuration) compiler))))
+            (let* ((configured (await (readProjectConfiguration (get parsed :configuration) compiler)))
+                   (cfgPath (get configured :configuration))
+                   (cfgObj (when cfgPath
+                             (js-call compiler :project_configuration
+                               (parseConfigurationJson (await (readFile cfgPath "utf8")) cfgPath)
+                               cfgPath))))
               (setq request
                 (js-object :entries (get configured :entries)
                   :root (get configured :root)
-                  :portableEntries (get configured :portableEntries)))
+                  :portableEntries (get configured :portableEntries)
+                  :lint (and cfgObj (get cfgObj :lint))))
               (unless (undefined? (get parsed :entries))
                 (put request :entries (get parsed :entries)))
               (unless (undefined? (get parsed :root))
@@ -125,7 +139,29 @@
               (js-object :entries (get parsed :entries)
                 :root (get parsed :root)
                 :portableEntries (get parsed :portableEntries))))
-          (let ((sourceOverrides undefined))
+          (let ((sourceOverrides undefined)
+                (configLint (get request :lint))
+                (cliAllow (get parsed :allowJsInterop))
+                (lintOptions undefined))
+            (when (or (get parsed :noJsInterop)
+                      (> (js-length cliAllow) 0)
+                      (and configLint (not (undefined? configLint))))
+              (let ((rulesObj (if (and configLint (get configLint :rules))
+                                (Object/assign (js-object) (get configLint :rules))
+                                (js-object)))
+                    (allowList (if (and configLint (get configLint :allowJsInterop))
+                                 (Array/from (get configLint :allowJsInterop))
+                                 (js-array))))
+                (when (get parsed :noJsInterop)
+                  (put rulesObj "ELI-L0010" "error"))
+                (js-call cliAllow :forEach (lambda (pat) (js-call allowList :push pat)))
+                (setq lintOptions
+                  (js-object
+                    :rules rulesObj
+                    :allowJsInterop allowList
+                    :overrides (if (and configLint (get configLint :overrides))
+                                 (get configLint :overrides)
+                                 (js-array))))))
             (unless (undefined? (get parsed :stdinFile))
               (let ((sourceText (if (nullish? (get actual-options :stdinSource))
                                   (await (readFile 0 "utf8"))
@@ -136,9 +172,7 @@
                                    (Object/assign (js-object) request
                                      (js-object :sourceOverrides sourceOverrides
                                        :lint (get parsed :lint)
-                                       :lintOptions (if (get parsed :noJsInterop)
-                                                      (js-object :rules (js-object "ELI-L0010" "error"))
-                                                      undefined)
+                                       :lintOptions lintOptions
                                        :compiler compiler
                                        :moduleDirectory (get actual-options :moduleDirectory)))))))
               (js-object :result result

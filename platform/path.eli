@@ -1,8 +1,9 @@
 (module platform.path
   (import "node:path" :as node-path)
-  (import "node:url" fileURLToPath)
+  (import "node:url" fileURLToPath pathToFileURL)
 
   (defconst path-sep (get node-path :sep))
+  (defconst path-delimiter (get node-path :delimiter))
 
   (defun ensure-string (value label)
     (unless (= (value-type value) "string")
@@ -58,9 +59,15 @@
     (ensure-string url "path-file-url->path")
     (fileURLToPath url))
 
+  (defun path->file-url (p)
+    (ensure-string p "path->file-url")
+    (get (pathToFileURL p) :href))
+
   (export
+    path->file-url
     path-absolute?
     path-basename
+    path-delimiter
     path-dirname
     path-extname
     path-file-url->path

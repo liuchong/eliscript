@@ -67,5 +67,8 @@ preserve exact host distinctions across Emacs and JavaScript.
 
 For application and CLI automation scripts that should keep host interop confined
 to `platform/*` boundaries, `eliscript-check --no-js-interop` enables lint rule
-`ELI-L0010` (`unscoped-js-interop`), rejecting unscoped `js-*` / `js*` calls and
-direct `node:*` imports. See [0191](../specs/0191-pure-lisp-script-platform-and-cli-runner.md).
+`ELI-L0010` (`unscoped-js-interop`), rejecting unscoped `js-*` / `js*` / `new`
+forms, direct `node:*` imports, and unshadowed JavaScript global namespace
+accesses (while allowing explicit host-boundary exemptions via `--allow-js-interop`
+or `eliscript.json` `lint.allowJsInterop` / `lint.overrides`). See
+[0191](../specs/0191-pure-lisp-script-platform-and-cli-runner.md).

@@ -1,0 +1,362 @@
+(module platform.net
+  (import "node:net" :as node-net)
+  (import "../runtime/core/collection.mjs" :as Collection)
+  (import "../runtime/core/identifier.mjs" isKeyword keyword qualifiedIdentifierName)
+  (import "../runtime/core/map.mjs" PersistentHashMap)
+
+  (defconst text-encoder (new globalThis/TextEncoder))
+  (defconst text-decoder (new globalThis/TextDecoder "utf-8"))
+
+  (defun truthy? (v)
+    (not (or (nil? v) (undefined? v) (eq v false))))
+
+  (defun normalize-options (args)
+    (let ((out (js-object))
+          (len (js-length args)))
+      (cond
+        ((= len 0) out)
+        ((and (= len 1) (nil? (aref args 0))) out)
+        ((and (= len 1) (Collection/isMap (aref args 0)))
+         (Collection/reduceKV (aref args 0)
+           (lambda (acc k v)
+             (put acc (if (isKeyword k) (qualifiedIdentifierName k) (str k)) v)
+             acc)
+           out))
+        ((and (= len 1) (= (value-type (aref args 0)) "object"))
+         (Object/assign out (aref args 0)))
+        ((= (mod len 2) 0)
+         (let ((idx 0))
+           (while (< idx len)
+             (let ((k (aref args idx))
+                   (v (aref args (1+ idx))))
+               (unless (isKeyword k)
+                 (throw (new globalThis/TypeError "net options must use keyword keys")))
+               (put out (qualifiedIdentifierName k) v))
+             (setq idx (+ idx 2))))
+         out)
+        (t
+         (throw (new globalThis/TypeError "net expects an options map or keyword/value pairs"))))
+      out))
+
+  (defun to-uint8 (chunk)
+    (new globalThis/Uint8Array (get chunk :buffer) (get chunk :byteOffset) (get chunk :byteLength)))
+
+  (defun create-socket-handle (sock)
+    (let ((state (js-object
+                   :socket sock
+                   :buf (new globalThis/Uint8Array 0)
+                   :ended false
+                   :closed false
+                   :error nil
+                   :waiters (js-array))))
+      (let ((wake-all (lambda ()
+                        (let ((ws (js-call (get state :waiters) :splice 0))
+                              (i 0))
+                          (while (< i (js-length ws))
+                            (funcall (aref ws i))
+                            (setq i (1+ i)))))))
+        (js-call sock :on "data"
+          (lambda (chunk)
+            (let* ((u8 (to-uint8 chunk))
+                   (prev (get state :buf))
+                   (next (new globalThis/Uint8Array (+ (get prev :byteLength) (get u8 :byteLength)))))
+              (js-call next :set prev 0)
+              (js-call next :set u8 (get prev :byteLength))
+              (put state :buf next)
+              (funcall wake-all))))
+        (js-call sock :on "end"
+          (lambda ()
+            (put state :ended t)
+            (funcall wake-all)))
+        (js-call sock :on "close"
+          (lambda ()
+            (put state :ended t)
+            (put state :closed t)
+            (funcall wake-all)))
+        (js-call sock :on "error"
+          (lambda (err)
+            (put state :error err)
+            (put state :ended t)
+            (funcall wake-all))))
+      state))
+
+  (defun find-bytes-subseq (haystack needle)
+    (let* ((hlen (get haystack :byteLength))
+           (nlen (get needle :byteLength))
+           (limit (- hlen nlen))
+           (i 0)
+           (found -1))
+      (while (and (< found 0) (<= i limit))
+        (let ((j 0) (ok t))
+          (while (and ok (< j nlen))
+            (when (/= (aref haystack (+ i j)) (aref needle j))
+              (setq ok false))
+            (setq j (1+ j)))
+          (when ok (setq found i)))
+        (setq i (1+ i)))
+      found))
+
+  (defun format-out (u8 enc)
+    (if (= enc "utf8") (js-call text-decoder :decode u8) u8))
+
+  (defun resolve-encoding (opts)
+    (let ((enc (get opts "encoding")))
+      (cond
+        ((or (nil? enc) (undefined? enc)) "bytes")
+        ((or (= enc "utf8") (= enc "bytes")) enc)
+        ((and (isKeyword enc) (or (= (qualifiedIdentifierName enc) "utf8") (= (qualifiedIdentifierName enc) "bytes")))
+         (qualifiedIdentifierName enc))
+        (t (throw (new globalThis/TypeError "tcp-read :encoding must be \"bytes\" or \"utf8\""))))))
+
+  (defun take-head (state count)
+    (let* ((buf (get state :buf))
+           (head (js-call buf :slice 0 count))
+           (tail (js-call buf :slice count)))
+      (put state :buf tail)
+      head))
+
+  (defun ensure-socket-handle (handle label)
+    (unless (and handle (= (value-type handle) "object") (get handle :socket))
+      (throw (new globalThis/TypeError (str label " expects a TCP socket handle"))))
+    handle)
+
+  (defun tcp-probe (host port &rest opt-args)
+    (unless (and (= (value-type host) "string") (> (js-length host) 0))
+      (throw (new globalThis/TypeError "tcp-probe expects a non-empty host string")))
+    (unless (and (Number/isSafeInteger port) (>= port 1) (<= port 65535))
+      (throw (new globalThis/RangeError "tcp-probe port must be an integer 1..65535")))
+    (let* ((opts (normalize-options opt-args))
+           (timeout-raw (get opts "timeout-ms"))
+           (timeout-ms (if (and (Number/isSafeInteger timeout-raw) (> timeout-raw 0)) timeout-raw 3000))
+           (started-ns (js-call (get globalThis/process :hrtime) :bigint)))
+      (new globalThis/Promise
+        (lambda (resolve-cb _rej)
+          (let ((settled false)
+                (sock (js-call node-net :createConnection (js-object :host host :port port)))
+                (timer nil))
+            (let ((finish (lambda (open err-msg err-code)
+                            (unless settled
+                              (setq settled t)
+                              (when timer (globalThis/clearTimeout timer))
+                              (try (js-call sock :destroy) (catch _e nil))
+                              (let ((elapsed-ns (- (js-call (get globalThis/process :hrtime) :bigint) started-ns)))
+                                (funcall resolve-cb
+                                  (js-call PersistentHashMap :from
+                                    (js-array
+                                      (js-array (keyword "open?") open)
+                                      (js-array (keyword "host") host)
+                                      (js-array (keyword "port") port)
+                                      (js-array (keyword "elapsed-ns") elapsed-ns)
+                                      (js-array (keyword "error") err-msg)
+                                      (js-array (keyword "error-code") err-code)))))))))
+              (setq timer
+                (globalThis/setTimeout
+                  (lambda ()
+                    (funcall finish false (str "tcp-probe timed out after " timeout-ms "ms") "ETIMEDOUT"))
+                  timeout-ms))
+              (js-call sock :once "connect" (lambda () (funcall finish t nil nil)))
+              (js-call sock :once "error"
+                (lambda (err)
+                  (funcall finish false (get err :message) (or (get err :code) nil))))))))))
+
+  (defun tcp-connect (host port &rest opt-args)
+    (unless (and (= (value-type host) "string") (> (js-length host) 0))
+      (throw (new globalThis/TypeError "tcp-connect expects a non-empty host string")))
+    (unless (and (Number/isSafeInteger port) (>= port 1) (<= port 65535))
+      (throw (new globalThis/RangeError "tcp-connect port must be an integer 1..65535")))
+    (let* ((opts (normalize-options opt-args))
+           (timeout-ms (get opts "timeout-ms")))
+      (new globalThis/Promise
+        (lambda (resolve-cb reject-cb)
+          (let* ((sock (js-call node-net :createConnection (js-object :host host :port port)))
+                 (handle (create-socket-handle sock))
+                 (settled false)
+                 (timer nil))
+            (when (and (Number/isSafeInteger timeout-ms) (> timeout-ms 0))
+              (setq timer
+                (globalThis/setTimeout
+                  (lambda ()
+                    (unless settled
+                      (setq settled t)
+                      (try (js-call sock :destroy) (catch _e nil))
+                      (let ((err (new globalThis/Error (str "tcp-connect timed out after " timeout-ms "ms"))))
+                        (put err :code "ETIMEDOUT")
+                        (funcall reject-cb err))))
+                  timeout-ms)))
+            (js-call sock :once "connect"
+              (lambda ()
+                (unless settled
+                  (setq settled t)
+                  (when timer (globalThis/clearTimeout timer))
+                  (funcall resolve-cb handle))))
+            (js-call sock :once "error"
+              (lambda (err)
+                (unless settled
+                  (setq settled t)
+                  (when timer (globalThis/clearTimeout timer))
+                  (funcall reject-cb err)))))))))
+
+  (defun tcp-write (handle data)
+    (ensure-socket-handle handle "tcp-write")
+    (let ((payload (cond
+                     ((= (value-type data) "string") (js-call text-encoder :encode data))
+                     ((js* "data instanceof globalThis.Uint8Array") data)
+                     (t (throw (new globalThis/TypeError "tcp-write expects a string or Uint8Array"))))))
+      (js-call (get handle :socket) :write payload)
+      nil))
+
+  (defun tcp-read (handle &rest opt-args)
+    (ensure-socket-handle handle "tcp-read")
+    (let* ((opts (normalize-options opt-args))
+           (encoding (resolve-encoding opts))
+           (timeout-ms (get opts "timeout-ms"))
+           (exact-bytes (get opts "exact-bytes"))
+           (max-bytes (get opts "max-bytes"))
+           (until-raw (get opts "until"))
+           (until-bytes (when (and (not (nil? until-raw)) (not (undefined? until-raw)))
+                          (let ((u (cond
+                                     ((= (value-type until-raw) "string") (js-call text-encoder :encode until-raw))
+                                     ((js* "until-raw instanceof globalThis.Uint8Array") until-raw)
+                                     (t (throw (new globalThis/TypeError "tcp-read :until expects a string or Uint8Array"))))))
+                            (when (= (get u :byteLength) 0)
+                              (throw (new globalThis/TypeError "tcp-read :until must not be empty")))
+                            u))))
+      (new globalThis/Promise
+        (lambda (resolve-cb reject-cb)
+          (let ((timer nil) (done false) (check-cb nil))
+            (let ((finish (lambda (v)
+                            (unless done
+                              (setq done t)
+                              (when timer (globalThis/clearTimeout timer))
+                              (funcall resolve-cb v))))
+                  (fail-with (lambda (err)
+                               (unless done
+                                 (setq done t)
+                                 (when timer (globalThis/clearTimeout timer))
+                                 (funcall reject-cb err)))))
+              (when (and (Number/isSafeInteger timeout-ms) (> timeout-ms 0))
+                (setq timer
+                  (globalThis/setTimeout
+                    (lambda ()
+                      (let ((err (new globalThis/Error (str "tcp-read timed out after " timeout-ms "ms"))))
+                        (put err :code "ETIMEDOUT")
+                        (funcall fail-with err)))
+                    timeout-ms)))
+              (setq check-cb
+                (lambda ()
+                  (unless done
+                    (if (get handle :error)
+                        (funcall fail-with (get handle :error))
+                      (let* ((buf (get handle :buf))
+                             (len (get buf :byteLength))
+                             (ended (get handle :ended)))
+                        (cond
+                          (until-bytes
+                           (let ((pos (find-bytes-subseq buf until-bytes)))
+                             (cond
+                               ((>= pos 0)
+                                (funcall finish (format-out (take-head handle (+ pos (get until-bytes :byteLength))) encoding)))
+                               (ended
+                                (if (> len 0)
+                                    (funcall finish (format-out (take-head handle len) encoding))
+                                  (funcall finish nil)))
+                               (t (js-call (get handle :waiters) :push check-cb)))))
+                          ((Number/isSafeInteger exact-bytes)
+                           (cond
+                             ((>= len exact-bytes)
+                              (funcall finish (format-out (take-head handle exact-bytes) encoding)))
+                             (ended
+                              (if (> len 0)
+                                  (funcall finish (format-out (take-head handle len) encoding))
+                                (funcall finish nil)))
+                             (t (js-call (get handle :waiters) :push check-cb))))
+                          (t
+                           (let ((cap (if (and (Number/isSafeInteger max-bytes) (> max-bytes 0)) max-bytes len)))
+                             (cond
+                               ((> len 0)
+                                (funcall finish (format-out (take-head handle (Math/min len cap)) encoding)))
+                               (ended
+                                (funcall finish nil))
+                               (t (js-call (get handle :waiters) :push check-cb)))))))))))
+              (funcall check-cb)))))))
+
+  (defun tcp-end (handle)
+    (ensure-socket-handle handle "tcp-end")
+    (let ((sock (get handle :socket)))
+      (when (not (get sock :destroyed))
+        (js-call sock :end))
+      nil))
+
+  (defun tcp-close (handle)
+    (ensure-socket-handle handle "tcp-close")
+    (try (js-call (get handle :socket) :destroy) (catch _e nil))
+    nil)
+
+  (defun tcp-address (target)
+    (let ((addr (cond
+                  ((and target (= (value-type target) "object") (get target :socket))
+                   (let ((s (get target :socket)))
+                     (js-object :address (get s :remoteAddress) :port (get s :remotePort) :family (get s :remoteFamily))))
+                  ((and target (= (value-type target) "object") (get target :address) (= (value-type (get target :address)) "function"))
+                   (js-call target :address))
+                  (t nil))))
+      (if (nil? addr)
+          nil
+        (js-call PersistentHashMap :from
+          (js-array
+            (js-array (keyword "host") (or (get addr :address) ""))
+            (js-array (keyword "port") (or (get addr :port) 0))
+            (js-array (keyword "family") (or (get addr :family) "")))))))
+
+  (defun tcp-server-close (srv)
+    (cond
+      ((or (nil? srv) (undefined? srv)) (Promise/resolve nil))
+      ((Collection/isMap srv)
+       (let ((close-fn (Collection/get srv (keyword "close"))))
+         (if (= (value-type close-fn) "function") (funcall close-fn) (Promise/resolve nil))))
+      ((= (value-type (get srv :close)) "function")
+       (new globalThis/Promise (lambda (resolve-cb _rej) (js-call srv :close (lambda () (funcall resolve-cb nil))))))
+      (t (Promise/resolve nil))))
+
+  (defasync tcp-listen (on-connection &rest opt-args)
+    (unless (= (value-type on-connection) "function")
+      (throw (new globalThis/TypeError "tcp-listen expects a connection callback function")))
+    (let* ((opts (normalize-options opt-args))
+           (host (let ((h (get opts "host"))) (if (or (nil? h) (undefined? h)) "127.0.0.1" (str h))))
+           (port (let ((p (get opts "port"))) (if (or (nil? p) (undefined? p)) 0 p)))
+           (sockets (new globalThis.Set))
+           (server (js-call node-net :createServer
+                     (lambda (sock)
+                       (js-call sockets :add sock)
+                       (js-call sock :on "close" (lambda () (js-call sockets :delete sock)))
+                       (funcall on-connection (create-socket-handle sock))))))
+      (await
+        (new globalThis.Promise
+          (lambda (resolve-cb reject-cb)
+            (js-call server :once "error" reject-cb)
+            (js-call server :listen port host (lambda () (funcall resolve-cb nil))))))
+      (let* ((addr (js-call server :address))
+             (actual-port (get addr :port))
+             (actual-host (if (= (get addr :address) "::") "::1" (get addr :address)))
+             (close-fn (lambda ()
+                         (js-call sockets :forEach (lambda (s) (try (js-call s :destroy) (catch _e nil))))
+                         (new globalThis.Promise
+                           (lambda (resolve-cb _rej)
+                             (js-call server :close (lambda () (funcall resolve-cb nil))))))))
+        (js-call PersistentHashMap :from
+          (js-array
+            (js-array (keyword "host") actual-host)
+            (js-array (keyword "port") actual-port)
+            (js-array (keyword "server") server)
+            (js-array (keyword "close") close-fn))))))
+
+  (export
+    tcp-address
+    tcp-close
+    tcp-connect
+    tcp-end
+    tcp-listen
+    tcp-probe
+    tcp-read
+    tcp-server-close
+    tcp-write))

@@ -3,9 +3,9 @@
     count err? first json-stringify lookup mapv rest result-payload)
   (import "eliscript/platform/cli" cli-help-text parse-cli-args)
   (import "eliscript/platform/crypto" sha256-hex)
-  (import "eliscript/platform/fs" dir? exists? read-dir read-text realpath)
+  (import "eliscript/platform/fs" dir? read-dir read-text)
   (import "eliscript/platform/path" path-join path-resolve)
-  (import "eliscript/platform/process" raw-argv set-exit-code write-stderr write-stdout)
+  (import "eliscript/platform/process" main-module? set-exit-code write-stderr write-stdout)
 
   (defconst cli-spec
     (hash-map
@@ -54,10 +54,7 @@
                   (write-stdout (str (json-stringify summary :pretty t :sort-keys t) "\n"))
                   (set-exit-code 0)))))))))
 
-  (let ((entry (first (rest (raw-argv)))))
-    (when (and (= (value-type entry) "string")
-               (exists? (path-resolve entry))
-               (= (realpath (path-resolve entry)) (realpath (module-file))))
-      (main)))
+  (when (main-module? (module-file))
+    (main))
 
   (export main summarize-directory))

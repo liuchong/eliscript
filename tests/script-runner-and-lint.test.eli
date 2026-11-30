@@ -1,6 +1,6 @@
 (module tests.script-runner-and-lint.test
   (import "bun:test" afterAll beforeAll expect test)
-  (import "node:fs/promises" mkdir mkdtemp readdir readFile rm stat writeFile)
+  (import "node:fs/promises" mkdir mkdtemp readdir readFile realpath rm stat writeFile)
   (import "node:os" tmpdir)
   (import "node:path" join resolve)
   (import "node:url" fileURLToPath pathToFileURL)
@@ -77,30 +77,53 @@
 
   (test "eliscript-run and ELI-L0010 (--no-js-interop) provide clean execution and Seed/Self-hosted parity"
     (async ()
-      ;; 1. bin/eliscript-run concurrent runs, arg forwarding, exit code propagation, and clean temp dir
+      ;; 1. bin/eliscript-run concurrent runs, --work-dir, real source module-file/dir across subdirectories, entry-file/project-root/main-module?
       (let* ((projDir (join workDir "runner-proj"))
+             (subDir (join projDir "lib"))
              (echoScript (join projDir "echo.eli"))
+             (helperScript (join subDir "helper.eli"))
              (failScript (join projDir "fail.eli"))
-             (isolatedTmp (join workDir "isolated-tmp")))
-        (await (mkdir projDir (js-object :recursive t)))
+             (isolatedTmp (join workDir "isolated-tmp"))
+             (customWorkDir (join workDir "target" "run")))
+        (await (mkdir subDir (js-object :recursive t)))
         (await (mkdir isolatedTmp (js-object :recursive t)))
+        (await (writeFile (join projDir "package.json") "{\"name\":\"runner-proj\",\"private\":true}\n" "utf8"))
+        (await (writeFile helperScript
+                 (str "(module runner.helper\n"
+                      "  (import \"eliscript/platform/process\" main-module?)\n"
+                      "  (defun helper-loc ()\n"
+                      "    {:file (module-file) :dir (module-dir) :main (main-module? (module-file))})\n"
+                      "  (export helper-loc))\n")
+                 "utf8"))
         (await (writeFile echoScript
                  (str "(module runner.echo\n"
-                      "  (import \"eliscript/platform/process\" argv write-stdout)\n"
+                      "  (import \"./lib/helper.eli\" helper-loc)\n"
+                      "  (import \"eliscript/platform/process\" argv entry-file main-module? project-root write-stdout)\n"
                       "  (import \"eliscript/script\" json-stringify)\n"
-                      "  (write-stdout (str (json-stringify {:argv (argv) :dir (module-dir)}) \"\\n\")))\n")
+                      "  (write-stdout (str (json-stringify\n"
+                      "    {:argv (argv)\n"
+                      "     :file (module-file)\n"
+                      "     :dir (module-dir)\n"
+                      "     :entry (entry-file)\n"
+                      "     :root (project-root)\n"
+                      "     :main (main-module? (module-file))\n"
+                      "     :helper (helper-loc)}) \"\\n\")))\n")
                  "utf8"))
         (await (writeFile failScript
                  (str "(module runner.fail\n"
                       "  (import \"eliscript/platform/process\" set-exit-code)\n"
                       "  (set-exit-code 42))\n")
                  "utf8"))
-        (let* ((envWithTmp (copyHostRecord (runtimeEnv "bun") (js-object :TMPDIR isolatedTmp)))
+        (let* ((realProjDir (await (realpath projDir)))
+               (realSubDir (await (realpath subDir)))
+               (realEchoScript (await (realpath echoScript)))
+               (realHelperScript (await (realpath helperScript)))
+               (envWithTmp (copyHostRecord (runtimeEnv "bun") (js-object :TMPDIR isolatedTmp)))
                (concurrentRuns (await (Promise/all
                                         (js-array
                                           (runCmd (js-array runBin "--root" projDir echoScript "--" "--flag-a" "one")
                                             (js-object :env envWithTmp))
-                                          (runCmd (js-array runBin "--root" projDir echoScript "--" "--flag-b" "two")
+                                          (runCmd (js-array runBin "--root" projDir "--work-dir" customWorkDir echoScript "--" "--flag-b" "two")
                                             (js-object :env envWithTmp))
                                           (runCmd (js-array runBin "--runtime" "node" "--root" projDir echoScript "--" "three")
                                             (js-object :env envWithTmp)))))))
@@ -112,11 +135,24 @@
                 (parsed2 (JSON/parse (get (aref concurrentRuns 2) :stdout))))
             (js-call (expect (get parsed0 :argv)) :toEqual (js-array "--flag-a" "one"))
             (js-call (expect (get parsed1 :argv)) :toEqual (js-array "--flag-b" "two"))
-            (js-call (expect (get parsed2 :argv)) :toEqual (js-array "three"))))
+            (js-call (expect (get parsed2 :argv)) :toEqual (js-array "three"))
+            (js-call (expect (get parsed0 :file)) :toBe realEchoScript)
+            (js-call (expect (get parsed0 :dir)) :toBe realProjDir)
+            (js-call (expect (get parsed0 :entry)) :toBe realEchoScript)
+            (js-call (expect (get parsed0 :root)) :toBe realProjDir)
+            (js-call (expect (get parsed0 :main)) :toBe t)
+            (js-call (expect (get (get parsed0 :helper) :file)) :toBe realHelperScript)
+            (js-call (expect (get (get parsed0 :helper) :dir)) :toBe realSubDir)
+            (js-call (expect (get (get parsed0 :helper) :main)) :toBe false)
+            (js-call (expect (get parsed1 :file)) :toBe realEchoScript)
+            (js-call (expect (get (get parsed1 :helper) :dir)) :toBe realSubDir)
+            (js-call (expect (get parsed2 :file)) :toBe realEchoScript)
+            (js-call (expect (get (get parsed2 :helper) :file)) :toBe realHelperScript)))
         (let ((failRes (await (runCmd (js-array runBin "--root" projDir failScript)
                                 (js-object :env (copyHostRecord (runtimeEnv "bun") (js-object :TMPDIR isolatedTmp)))))))
           (js-call (expect (get failRes :exitCode)) :toBe 42))
         (js-call (expect (await (readdir isolatedTmp))) :toEqual (js-array))
+        (js-call (expect (await (readdir customWorkDir))) :toEqual (js-array))
 
         ;; 2. --compile-only requires empty directory and preserves non-empty directories
         (let ((emptyCompileDir (join workDir "compile-empty"))
@@ -134,11 +170,12 @@
               (js-call (expect outJs) :toContain ".mjs")
               (js-call (expect (get (await (stat outJs)) :size)) :toBeGreaterThan 0))
             (js-call (expect (get badCompile :exitCode)) :toBe 1)
-            (js-call (expect (await (readFile sentinelFile "utf8"))) :toBe "do-not-delete")))
+            (js-call (expect (await (readFile sentinelFile "utf8"))) :toBe "do-not-delete"))))
 
-      ;; 3. ELI-L0010 Seed vs Self-hosted parity & CLI --no-js-interop vs default --lint
+      ;; 3. Tightened ELI-L0010 Seed vs Self-hosted parity & shadowed global exemptions
       (let* ((lintDir (join workDir "lint-parity"))
              (jsInteropFile (join lintDir "dirty.eli"))
+             (globalAccessFile (join lintDir "globals.eli"))
              (cleanFile (join lintDir "clean.eli"))
              (cases (js-array
                       (js-object :filename "j1.eli"
@@ -149,7 +186,13 @@
                         :options (js-object :rules (js-object "ELI-L0010" "error")))
                       (js-object :filename "j3.eli"
                         :source "(module j3 (defun f () (js-object :a (js-array 1 2))) (export f))"
-                        :options (js-object :rules (js-object "ELI-L0010" "off")))))
+                        :options (js-object :rules (js-object "ELI-L0010" "off")))
+                      (js-object :filename "j4.eli"
+                        :source "(module j4 (defun f (x) (let* ((a (Object/keys x)) (b (Array/from a)) (c (JSON/stringify b)) (d (Math/max 1 2)) (e (new globalThis.Error \"x\"))) (globalThis/Date c d e))) (export f))"
+                        :options (js-object :rules (js-object "ELI-L0010" "error")))
+                      (js-object :filename "j5.eli"
+                        :source "(module j5 (defun f (Object Array) (list Object Array)) (export f))"
+                        :options (js-object :rules (js-object "ELI-L0010" "error")))))
              (seedResults (await (seedLintBatch cases)))
              (selfResults (js-call cases :map
                             (lambda (item)
@@ -163,16 +206,23 @@
             (setq idx (1+ idx))))
         (js-call (expect (js-length (js-call (aref selfResults 0) :filter (lambda (d) (= (get d :code) "ELI-L0010"))))) :toBeGreaterThanOrEqual 2)
         (js-call (expect (js-length (aref selfResults 2))) :toBe 0)
+        (js-call (expect (js-length (js-call (aref selfResults 3) :filter (lambda (d) (= (get d :code) "ELI-L0010"))))) :toBeGreaterThanOrEqual 6)
+        (js-call (expect (js-length (aref selfResults 4))) :toBe 0)
 
         (await (mkdir lintDir (js-object :recursive t)))
         (await (writeFile jsInteropFile "(module dirty.mod (defun f () (js-object :k 1)) (export f))\n" "utf8"))
+        (await (writeFile globalAccessFile "(module dirty.globals (defun f () (list (Object/keys {}) (new globalThis.Error \"e\") (globalThis/Date))) (export f))\n" "utf8"))
         (await (writeFile cleanFile "(module clean.mod (defun f (x) (+ x 1)) (export f))\n" "utf8"))
 
-        ;; Default --lint remains backward-compatible (ELI-L0010 off), while --no-js-interop fails with ELI-L0010
+        ;; Default --lint remains backward-compatible (ELI-L0010 off), while --no-js-interop fails with ELI-L0010 on both js-* and globalThis/Object/new
         (let ((lintDefault (await (runCmd (js-array checkBin "--lint" "--strict" "--diagnostic-format" "json" jsInteropFile)
                                     (js-object :env (runtimeEnv "bun")))))
               (lintNoJs (await (runCmd (js-array checkBin "--no-js-interop" "--diagnostic-format" "json" jsInteropFile)
                                  (js-object :env (runtimeEnv "bun")))))
+              (lintGlobals (await (runCmd (js-array checkBin "--no-js-interop" "--diagnostic-format" "json" globalAccessFile)
+                                    (js-object :env (runtimeEnv "bun")))))
+              (lintAllowedCli (await (runCmd (js-array checkBin "--no-js-interop" "--allow-js-interop" "globals.eli" "--root" lintDir globalAccessFile)
+                                       (js-object :env (runtimeEnv "bun")))))
               (exampleCheck (await (runCmd (js-array checkBin "--no-js-interop" (resolve root "examples/script-cli/main.eli"))
                                      (js-object :env (runtimeEnv "bun")))))
               (readyCheck (await (runCmd (js-array checkBin "--no-js-interop" (resolve root "tools/ci/check-release-ready.eli"))
@@ -182,9 +232,59 @@
           (js-call (expect (get lintDefault :exitCode)) :toBe 0)
           (js-call (expect (get lintNoJs :exitCode)) :toBe 1)
           (js-call (expect (str (get lintNoJs :stdout) (get lintNoJs :stderr))) :toContain "ELI-L0010")
+          (js-call (expect (get lintGlobals :exitCode)) :toBe 1)
+          (js-call (expect (str (get lintGlobals :stdout) (get lintGlobals :stderr))) :toContain "ELI-L0010")
+          (js-call (expect (get lintAllowedCli :exitCode)) :toBe 0)
           (js-call (expect (get exampleCheck :exitCode)) :toBe 0)
           (js-call (expect (get readyCheck :exitCode)) :toBe 0)
           (js-call (expect (get exampleRun :exitCode)) :toBe 0)
           (let ((summary (JSON/parse (get exampleRun :stdout))))
-            (js-call (expect (get summary :count)) :toBeGreaterThanOrEqual 1)))))))
-)
+            (js-call (expect (get summary :count)) :toBeGreaterThanOrEqual 1))))
+
+      ;; 4. eliscript.json lint.allowJsInterop + lint.overrides host-boundary exemptions & validation
+      (let* ((cfgDir (join workDir "cfg-lint"))
+             (srcDir (join cfgDir "src"))
+             (probeFile (join srcDir "host-probe.eli"))
+             (overrideFile (join srcDir "override-probe.eli"))
+             (pureFile (join srcDir "main.eli"))
+             (badDirtyFile (join srcDir "unapproved.eli"))
+             (cfgPath (join cfgDir "eliscript.json"))
+             (badCfgPath (join cfgDir "bad-eliscript.json")))
+        (await (mkdir srcDir (js-object :recursive t)))
+        (await (writeFile probeFile "(module cfg.probe (import \"node:os\" tmpdir) (defun f () (Object/keys {:a 1})) (export f))\n" "utf8"))
+        (await (writeFile overrideFile "(module cfg.ov (defun f () (Math/max 1 2)) (export f))\n" "utf8"))
+        (await (writeFile pureFile "(module cfg.main (import \"./host-probe.eli\" :as P) (import \"./override-probe.eli\" :as O) (defun run () (+ 1 2)) (export P O run))\n" "utf8"))
+        (await (writeFile badDirtyFile "(module cfg.dirty (defun f () (new globalThis.Error \"bad\")) (export f))\n" "utf8"))
+        (await (writeFile cfgPath
+                 (JSON/stringify
+                   (js-object
+                     :sourceRoot "src"
+                     :entries (js-array "main.eli")
+                     :outDir "dist"
+                     :lint (js-object
+                             :rules (js-object "ELI-L0010" "error")
+                             :allowJsInterop (js-array "host-probe.eli")
+                             :overrides (js-array
+                                          (js-object
+                                            :files (js-array "override-*.eli")
+                                            :rules (js-object "ELI-L0010" "off"))))))
+                 "utf8"))
+        (await (writeFile badCfgPath
+                 (JSON/stringify
+                   (js-object
+                     :sourceRoot "src"
+                     :entries (js-array "main.eli")
+                     :outDir "dist"
+                     :lint (js-object :badKey t)))
+                 "utf8"))
+        (let ((cfgPass (await (runCmd (js-array checkBin "--config" cfgPath "--lint" "--diagnostic-format" "json")
+                                (js-object :env (runtimeEnv "bun")))))
+              (cfgRejectDirty (await (runCmd (js-array checkBin "--config" cfgPath "--no-js-interop" "--diagnostic-format" "json" badDirtyFile)
+                                       (js-object :env (runtimeEnv "bun")))))
+              (cfgBadSchema (await (runCmd (js-array checkBin "--config" badCfgPath "--no-js-interop" "--diagnostic-format" "json")
+                                     (js-object :env (runtimeEnv "bun"))))))
+          (js-call (expect (get cfgPass :exitCode) (str (get cfgPass :stdout) (get cfgPass :stderr))) :toBe 0)
+          (js-call (expect (get cfgRejectDirty :exitCode)) :toBe 1)
+          (js-call (expect (str (get cfgRejectDirty :stdout) (get cfgRejectDirty :stderr))) :toContain "ELI-L0010")
+          (js-call (expect (get cfgBadSchema :exitCode)) :toBe 1)
+          (js-call (expect (str (get cfgBadSchema :stdout) (get cfgBadSchema :stderr))) :toContain "unknown lint configuration key: badKey"))))))

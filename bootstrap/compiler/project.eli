@@ -66,7 +66,12 @@
   (defconst project-configuration-keys
     (js-array "sourceRoot" "entries" "outDir"
               "portableEntries" "macroCapabilities"
-              "macroFileDependencies" "cache"))
+              "macroFileDependencies" "cache" "lint"))
+  (defconst project-lint-keys (js-array "rules" "allowJsInterop" "overrides"))
+  (defconst project-lint-rule-codes
+    (js-array "ELI-L0001" "ELI-L0002" "ELI-L0003" "ELI-L0004" "ELI-L0005"
+              "ELI-L0006" "ELI-L0007" "ELI-L0008" "ELI-L0009" "ELI-L0010"))
+  (defconst project-lint-levels (js-array "off" "warning" "error"))
   (defconst project-manifest-keys
     (js-array "format" "entries" "modules" "digest" "cache"))
   (defconst project-cache-keys
@@ -310,6 +315,93 @@
           :macroCapabilities (get request :macroCapabilities)
           :macroFileDependencies (get request :macroFileDependencies)))))
 
+  (defun validate-lint-rules (raw-rules label filename)
+    (unless (funcall object-p raw-rules)
+      (project-configuration-fail (str label " must be an object") filename))
+    (let ((out (js-object)))
+      (js-call (js-call globalThis.Object :keys raw-rules) :forEach
+        (lambda (code)
+          (unless (js-call project-lint-rule-codes :includes code)
+            (project-configuration-fail
+              (str "unknown lint rule code in " label ": " code) filename))
+          (let ((level (aref raw-rules code)))
+            (unless (and (= (funcall typeof-value level) "string")
+                         (js-call project-lint-levels :includes level))
+              (project-configuration-fail
+                (str "invalid severity for " code " in " label ": " level) filename))
+            (put out code level))))
+      (js-call globalThis.Object :freeze out)
+      out))
+
+  (defun validate-lint-patterns (raw-patterns label require-non-empty filename)
+    (unless (and (funcall array-p raw-patterns)
+                 (or (not require-non-empty) (> (get raw-patterns :length) 0)))
+      (project-configuration-fail
+        (str label " must contain only contained relative paths") filename))
+    (let ((seen (new globalThis.Set))
+          (out (js-array)))
+      (js-call raw-patterns :forEach
+        (lambda (pattern)
+          (unless (funcall safe-relative-path-p pattern)
+            (project-configuration-fail
+              (str label " must contain only contained relative paths") filename))
+          (when (js-call seen :has pattern)
+            (project-configuration-fail
+              (str label " must not contain duplicates") filename))
+          (js-call seen :add pattern)
+          (js-call out :push pattern)))
+      (js-call globalThis.Object :freeze out)
+      out))
+
+  (defun validate-lint-configuration (lint-raw filename)
+    (unless (funcall object-p lint-raw)
+      (project-configuration-fail "lint configuration must be an object" filename))
+    (let ((unknown (js-array)))
+      (js-call (js-call globalThis.Object :keys lint-raw) :forEach
+        (lambda (key)
+          (unless (js-call project-lint-keys :includes key)
+            (js-call unknown :push key))))
+      (js-call unknown :sort)
+      (when (> (get unknown :length) 0)
+        (project-configuration-fail
+          (str "unknown lint configuration key: " (js-nth 0 unknown)) filename)))
+    (let* ((has-rules (js-call globalThis.Object :hasOwn lint-raw "rules"))
+           (has-allow (js-call globalThis.Object :hasOwn lint-raw "allowJsInterop"))
+           (has-overrides (js-call globalThis.Object :hasOwn lint-raw "overrides"))
+           (rules (if has-rules
+                      (validate-lint-rules (get lint-raw :rules) "lint.rules" filename)
+                    (js-call globalThis.Object :freeze (js-object))))
+           (allow (if has-allow
+                      (validate-lint-patterns (get lint-raw :allowJsInterop) "lint.allowJsInterop" false filename)
+                    (js-call globalThis.Object :freeze (js-array))))
+           (overrides (js-array)))
+      (when has-overrides
+        (let ((raw-overrides (get lint-raw :overrides)))
+          (unless (funcall array-p raw-overrides)
+            (project-configuration-fail "lint.overrides must be an array" filename))
+          (js-call raw-overrides :forEach
+            (lambda (item)
+              (unless (funcall object-p item)
+                (project-configuration-fail "lint.overrides entries must be objects" filename))
+              (js-call (js-call globalThis.Object :keys item) :forEach
+                (lambda (k)
+                  (unless (or (= k "files") (= k "rules"))
+                    (project-configuration-fail
+                      (str "unknown lint.overrides key: " k) filename))))
+              (unless (js-call globalThis.Object :hasOwn item "files")
+                (project-configuration-fail "lint.overrides entry requires files" filename))
+              (unless (js-call globalThis.Object :hasOwn item "rules")
+                (project-configuration-fail "lint.overrides entry requires rules" filename))
+              (let ((norm (js-object
+                            :files (validate-lint-patterns (get item :files) "lint.overrides[].files" t filename)
+                            :rules (validate-lint-rules (get item :rules) "lint.overrides[].rules" filename))))
+                (js-call globalThis.Object :freeze norm)
+                (js-call overrides :push norm))))))
+      (js-call globalThis.Object :freeze overrides)
+      (let ((out (js-object :rules rules :allowJsInterop allow :overrides overrides)))
+        (js-call globalThis.Object :freeze out)
+        out)))
+
   (defun project-configuration (input filename)
     (unless (funcall object-p input)
       (project-configuration-fail
@@ -333,7 +425,10 @@
             (object-field input "macroCapabilities" (js-array)))
            (macro-file-dependencies-input
             (object-field input "macroFileDependencies" (js-array)))
-           (cache (object-field input "cache" t)))
+           (cache (object-field input "cache" t))
+           (has-lint (js-call globalThis.Object :hasOwn input "lint"))
+           (lint-config (when has-lint
+                          (validate-lint-configuration (get input :lint) filename))))
       (unless (and (funcall array-p portable-input)
                    (js-call portable-input :every
                      (lambda (name)
@@ -421,16 +516,19 @@
         (js-call globalThis.Object :freeze macro-capabilities)
         (js-call globalThis.Object :freeze macro-file-dependencies)
         (js-call globalThis.Object :freeze entries)
-        (js-call globalThis.Object :freeze
-          (js-object
-            :format project-request-format
-            :sourceRoot source-root
-            :entries entries
-            :outDir out-dir
-            :portableEntries portable-entries
-            :macroCapabilities macro-capabilities
-            :macroFileDependencies macro-file-dependencies
-            :cache cache)))))
+        (let ((config-out
+                (js-object
+                  :format project-request-format
+                  :sourceRoot source-root
+                  :entries entries
+                  :outDir out-dir
+                  :portableEntries portable-entries
+                  :macroCapabilities macro-capabilities
+                  :macroFileDependencies macro-file-dependencies
+                  :cache cache)))
+          (when has-lint
+            (put config-out :lint lint-config))
+          (js-call globalThis.Object :freeze config-out)))))
 
   (defun freeze-request (request)
     (js-call globalThis.Object :freeze (get request :entries))

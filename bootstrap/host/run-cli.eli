@@ -14,6 +14,7 @@
     (str "Usage: eliscript-run [OPTIONS] ENTRY [-- ARGS...]\n\n"
          "Options:\n"
          "  --root DIR              Contain local source imports below DIR\n"
+         "  --work-dir DIR          Create transient build directory inside DIR\n"
          "  --runtime bun|node      Select JavaScript runtime for execution\n"
          "  --compile-only DIR      Compile ENTRY into empty DIR and print entry .mjs path\n"
          "  --no-tree-shake         Disable pure-barrel export tree-shaking\n"
@@ -37,6 +38,7 @@
   (defun parseArguments (arguments_)
     (let ((tokens (Array/from arguments_))
           (root undefined)
+          (workDir undefined)
           (runtime undefined)
           (compileOnly undefined)
           (treeShake t)
@@ -64,6 +66,10 @@
              (when (= (js-length tokens) 0)
                (runnerError (str tok " requires a directory")))
              (setq root (js-call tokens :shift)))
+            ((= tok "--work-dir")
+             (when (= (js-length tokens) 0)
+               (runnerError (str tok " requires a directory")))
+             (setq workDir (js-call tokens :shift)))
             ((= tok "--runtime")
              (when (= (js-length tokens) 0)
                (runnerError (str tok " requires bun or node")))
@@ -94,6 +100,7 @@
           (js-object
             :entry entry
             :root root
+            :workDir workDir
             :runtime runtime
             :compileOnly compileOnly
             :treeShake treeShake
@@ -123,8 +130,9 @@
     (let ((cursor (resolve startDir))
           (found false))
       (while (and (not found) cursor)
-        (let ((candidate (join cursor "node_modules" "eliscript" "package.json")))
-          (if (existsSync candidate)
+        (let ((candidate (join cursor "node_modules" "eliscript" "package.json"))
+              (platformEntry (join cursor "node_modules" "eliscript" "platform" "process.mjs")))
+          (if (and (existsSync candidate) (existsSync platformEntry))
               (setq found t)
             (let ((parent (dirname cursor)))
               (if (= parent cursor)
@@ -133,9 +141,12 @@
       found))
 
   (defun ensurePackageLink (outDir)
-    (unless (packageResolvableFrom outDir)
-      (let* ((nmDir (join outDir "node_modules"))
-             (linkPath (join nmDir "eliscript")))
+    (let* ((nmDir (join outDir "node_modules"))
+           (linkPath (join nmDir "eliscript")))
+      (when (and (existsSync (join linkPath "eliscript-runtime.json"))
+                 (not (existsSync (join linkPath "platform" "process.mjs"))))
+        (rmSync linkPath (js-object :recursive t :force t)))
+      (unless (packageResolvableFrom outDir)
         (mkdirSync nmDir (js-object :recursive t))
         (try
           (lstatSync linkPath)
@@ -202,45 +213,58 @@
                        (entryOut (aref (get result :entryOutputs) 0)))
                   (ensurePackageLink outDir)
                   (js-object :help false :compileOnly t :entryOutput entryOut :exitCode 0))
-              (let ((tempDir (realpathSync (mkdtempSync (join (tmpdir) "eliscript-run-")))))
-                (let* ((cleaned false)
-                      (cleanup (lambda ()
-                                 (unless cleaned
-                                   (setq cleaned t)
-                                   (try (rmSync tempDir (js-object :recursive t :force t)) (catch _e nil)))))
-                      (sigint-handler nil)
-                      (sigterm-handler nil))
-                  (setq sigint-handler (lambda () (funcall cleanup) (js-call globalThis.process :exit 130)))
-                  (setq sigterm-handler (lambda () (funcall cleanup) (js-call globalThis.process :exit 143)))
-                  (js-call globalThis.process :on "SIGINT" sigint-handler)
-                  (js-call globalThis.process :on "SIGTERM" sigterm-handler)
-                  (try
-                    (let* ((result (await (buildProject
-                                            (js-object
-                                              :entries (js-array entryAbs)
-                                              :root rootDir
-                                              :outDir tempDir
-                                              :useCache false
-                                              :treeShake (get parsed :treeShake)))))
-                           (entryOut (aref (get result :entryOutputs) 0))
-                           (_linked (ensurePackageLink tempDir))
-                           (rt (resolveRuntimeExecutable (get parsed :runtime)))
-                           (spawnArgs (if (= (get rt :kind) "bun")
-                                          (js-array (str "-" "-no-install") entryOut)
-                                        (js-array entryOut)))
-                           (allArgs (js-call spawnArgs :concat (get parsed :scriptArgs)))
-                           (child (spawnSync (get rt :bin) allArgs
-                                    (js-object :stdio "inherit" :env (get globalThis.process :env)))))
-                      (when (get child :error)
-                        (throw (get child :error)))
-                      (let ((code (if (nullish? (get child :status))
-                                      (if (get child :signal) 1 0)
-                                    (get child :status))))
-                        (js-object :help false :compileOnly false :entryOutput entryOut :exitCode code)))
-                    (finally
-                      (js-call globalThis.process :off "SIGINT" sigint-handler)
-                      (js-call globalThis.process :off "SIGTERM" sigterm-handler)
-                      (funcall cleanup)))))))))))
+              (let ((workBase (if (not (undefined? (get parsed :workDir)))
+                                  (let ((resolvedWork (resolve (get parsed :workDir))))
+                                    (when (existsSync resolvedWork)
+                                      (unless (js-call (statSync resolvedWork) :isDirectory)
+                                        (runnerError (str "--work-dir path is not a directory: " resolvedWork) resolvedWork)))
+                                    (mkdirSync resolvedWork (js-object :recursive t))
+                                    (realpathSync resolvedWork))
+                                (realpathSync (tmpdir)))))
+                (let ((tempDir (realpathSync (mkdtempSync (join workBase "eliscript-run-")))))
+                  (let* ((cleaned false)
+                        (cleanup (lambda ()
+                                   (unless cleaned
+                                     (setq cleaned t)
+                                     (try (rmSync tempDir (js-object :recursive t :force t)) (catch _e nil)))))
+                        (sigint-handler nil)
+                        (sigterm-handler nil))
+                    (setq sigint-handler (lambda () (funcall cleanup) (js-call globalThis.process :exit 130)))
+                    (setq sigterm-handler (lambda () (funcall cleanup) (js-call globalThis.process :exit 143)))
+                    (js-call globalThis.process :on "SIGINT" sigint-handler)
+                    (js-call globalThis.process :on "SIGTERM" sigterm-handler)
+                    (try
+                      (let* ((result (await (buildProject
+                                              (js-object
+                                                :entries (js-array entryAbs)
+                                                :root rootDir
+                                                :outDir tempDir
+                                                :useCache false
+                                                :treeShake (get parsed :treeShake)))))
+                             (entryOut (aref (get result :entryOutputs) 0))
+                             (_linked (ensurePackageLink tempDir))
+                             (rt (resolveRuntimeExecutable (get parsed :runtime)))
+                             (spawnArgs (if (= (get rt :kind) "bun")
+                                            (js-array (str "-" "-no-install") entryOut)
+                                          (js-array entryOut)))
+                             (allArgs (js-call spawnArgs :concat (get parsed :scriptArgs)))
+                             (childEnv (Object/assign (js-object) (get globalThis.process :env)
+                                         (js-object
+                                           :ELISCRIPT_ENTRY_FILE entryAbs
+                                           :ELISCRIPT_PROJECT_ROOT rootDir
+                                           :ELISCRIPT_RUN_OUT_DIR tempDir)))
+                             (child (spawnSync (get rt :bin) allArgs
+                                      (js-object :stdio "inherit" :env childEnv))))
+                        (when (get child :error)
+                          (throw (get child :error)))
+                        (let ((code (if (nullish? (get child :status))
+                                        (if (get child :signal) 1 0)
+                                      (get child :status))))
+                          (js-object :help false :compileOnly false :entryOutput entryOut :exitCode code)))
+                      (finally
+                        (js-call globalThis.process :off "SIGINT" sigint-handler)
+                        (js-call globalThis.process :off "SIGTERM" sigterm-handler)
+                        (funcall cleanup))))))))))))
 
   (defasync main (&optional args-input)
     (let* ((args (if (nullish? args-input)

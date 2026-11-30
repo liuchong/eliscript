@@ -1129,8 +1129,48 @@ Return FORMS unchanged for the emitter."
   "Static lint rule codes emitted by Seed and self-hosted analyzers.")
 
 (defconst eliscript-analyzer--lint-js-interop-operators
-  '(js-call js-array js-object js-length js-nth js-cons js-get js-put js-new js-expr js*)
+  '(js-call js-array js-object js-length js-nth js-cons js-get js-put js-new js-expr js* new)
   "JavaScript interop operator names flagged by ELI-L0010.")
+
+(defconst eliscript-analyzer--lint-js-global-namespaces
+  (let ((table (make-hash-table :test #'equal)))
+    (dolist (name '("globalThis" "Object" "Array" "Buffer" "JSON" "Math" "Number"
+                    "Date" "String" "Boolean" "Symbol" "BigInt" "Reflect" "Proxy"
+                    "RegExp" "Set" "Map" "WeakMap" "WeakSet" "Promise" "Error"
+                    "TypeError" "RangeError" "SyntaxError" "ReferenceError"
+                    "URIError" "EvalError" "AggregateError" "Console" "console"
+                    "Process" "process" "Uint8Array" "Int8Array" "Uint16Array"
+                    "Int16Array" "Uint32Array" "Int32Array" "Float32Array"
+                    "Float64Array" "BigInt64Array" "BigUint64Array" "ArrayBuffer"
+                    "SharedArrayBuffer" "DataView" "TextEncoder" "TextDecoder"
+                    "URL" "URLSearchParams" "AbortController" "AbortSignal"
+                    "Headers" "Request" "Response" "WebSocket" "Atomics"
+                    "WebAssembly" "Intl" "FinalizationRegistry" "WeakRef" "Deno"
+                    "Bun" "window" "document" "navigator" "setTimeout"
+                    "clearTimeout" "setInterval" "clearInterval"
+                    "queueMicrotask" "structuredClone" "fetch"))
+      (puthash name t table))
+    table)
+  "Unscoped JavaScript global root names flagged by ELI-L0010.")
+
+(defun eliscript-analyzer--lint-check-js-global (state scope sym span)
+  "Emit ELI-L0010 when SYM accesses an unshadowed JavaScript global."
+  (when (symbolp sym)
+    (let* ((name (symbol-name sym))
+           (slash-pos (cl-position ?/ name))
+           (dot-pos (cl-position ?. name))
+           (cut (cond
+                 ((and slash-pos dot-pos) (min slash-pos dot-pos))
+                 (slash-pos slash-pos)
+                 (dot-pos dot-pos)
+                 (t nil)))
+           (prefix (if cut (substring name 0 cut) name)))
+      (when (and (> (length prefix) 0)
+                 (gethash prefix eliscript-analyzer--lint-js-global-namespaces)
+                 (not (eliscript-analyzer--lint-lookup scope (intern prefix))))
+        (eliscript-analyzer--lint-emit
+         state "ELI-L0010" span
+         "unscoped JavaScript global access: %s" name)))))
 
 (defconst eliscript-analyzer--lint-transient-constructors
   '(transient as-transient asTransient transient-vector transientVector
@@ -1714,6 +1754,7 @@ Return FORMS unchanged for the emitter."
             (keywordp value) (eq value 'false) (eq value 'undefined))
         nil)
        ((symbolp value)
+        (eliscript-analyzer--lint-check-js-global state scope value span)
         (unless (eliscript-analyzer--qualified-symbol-p value)
           (let ((binding (eliscript-analyzer--lint-lookup scope value)))
             (when binding

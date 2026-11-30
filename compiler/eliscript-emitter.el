@@ -2350,10 +2350,10 @@ results are never boolean. Use an explicit stack for deep conditional trees."
                (eliscript-emitter-emit-expression (car arguments))))
       ('module-file
        (eliscript-emitter--require-arity "module-file" arguments 0 0)
-       "((u) => { if (!u.startsWith(\"file://\")) return u; const p = decodeURIComponent(new URL(u).pathname); return /^\\/[A-Za-z]:\\//.test(p) ? p.slice(1).replace(/\\//g, \"\\\\\") : p; })(import.meta.url)")
+       "((u) => { if (!u.startsWith(\"file://\")) return u; let p = decodeURIComponent(new URL(u).pathname); const w = /^\\/[A-Za-z]:\\//.test(p); if (w) p = p.slice(1).replace(/\\//g, \"\\\\\"); const e = typeof globalThis === \"object\" && globalThis.process && globalThis.process.env; if (e && e.ELISCRIPT_RUN_OUT_DIR && e.ELISCRIPT_PROJECT_ROOT) { const s = w ? \"\\\\\" : \"/\"; const o = e.ELISCRIPT_RUN_OUT_DIR.replace(/[\\\\/]+$/, \"\"); const r = e.ELISCRIPT_PROJECT_ROOT.replace(/[\\\\/]+$/, \"\"); if (p.startsWith(o + s) && p.endsWith(\".mjs\")) return r + p.slice(o.length, -4) + \".eli\"; } return p; })(import.meta.url)")
       ('module-dir
        (eliscript-emitter--require-arity "module-dir" arguments 0 0)
-       "((u) => { if (!u.startsWith(\"file://\")) { const i = u.lastIndexOf(\"/\"); return i >= 0 ? u.slice(0, i) : u; } let p = decodeURIComponent(new URL(u).pathname); if (/^\\/[A-Za-z]:\\//.test(p)) { p = p.slice(1).replace(/\\//g, \"\\\\\"); const i = p.lastIndexOf(\"\\\\\"); return i > 2 ? p.slice(0, i) : p.slice(0, 3); } const i = p.lastIndexOf(\"/\"); return i > 0 ? p.slice(0, i) : \"/\"; })(import.meta.url)")
+       "((u) => { if (!u.startsWith(\"file://\")) { const i = u.lastIndexOf(\"/\"); return i >= 0 ? u.slice(0, i) : u; } let p = decodeURIComponent(new URL(u).pathname); const w = /^\\/[A-Za-z]:\\//.test(p); if (w) p = p.slice(1).replace(/\\//g, \"\\\\\"); const s = w ? \"\\\\\" : \"/\"; const e = typeof globalThis === \"object\" && globalThis.process && globalThis.process.env; if (e && e.ELISCRIPT_RUN_OUT_DIR && e.ELISCRIPT_PROJECT_ROOT) { const o = e.ELISCRIPT_RUN_OUT_DIR.replace(/[\\\\/]+$/, \"\"); const r = e.ELISCRIPT_PROJECT_ROOT.replace(/[\\\\/]+$/, \"\"); if (p.startsWith(o + s) && p.endsWith(\".mjs\")) p = r + p.slice(o.length, -4) + \".eli\"; } const i = p.lastIndexOf(s); return w ? (i > 2 ? p.slice(0, i) : p.slice(0, 3)) : (i > 0 ? p.slice(0, i) : \"/\"); })(import.meta.url)")
       ('string-code-unit-at
        (eliscript-emitter--require-arity
         "string-code-unit-at" arguments 2 2)

@@ -212,15 +212,18 @@ eliscript-eval --eval '(+ 20 22)' --root "$PWD" --json
 
 ### Direct Script Execution And Pure-Lisp Linting
 
-Run a standalone `.eli` entry file directly in an isolated temporary build:
+Run a standalone `.eli` entry file directly in an isolated build directory
+(optionally contained under `--work-dir`):
 
 ```sh
-eliscript-run examples/script-cli/main.eli -- --dir examples/script-cli
+eliscript-run --work-dir target/run examples/script-cli/main.eli -- --dir examples/script-cli
 ```
 
 Inside modules, `(module-file)` and `(module-dir)` resolve the running module's
-canonical file path and directory without `node:*` imports. To enforce pure-Lisp
-scripts free of `js-*` / `js*` escapes and direct `node:*` imports, check with:
+canonical source path and directory even when executed via `eliscript-run`,
+without `node:*` imports. To enforce pure-Lisp scripts free of `js-*` / `js*` /
+`new` forms, bare host JS globals, and direct `node:*` imports (with optional
+per-path exemptions via `--allow-js-interop` or `eliscript.json`), check with:
 
 ```sh
 eliscript-check --no-js-interop examples/script-cli/main.eli

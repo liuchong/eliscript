@@ -1586,7 +1586,41 @@
   (defconst lint-js-interop-operators
     (new globalThis.Set
       (js-array "js-call" "js-array" "js-object" "js-length" "js-nth"
-        "js-cons" "js-get" "js-put" "js-new" "js-expr" "js*")))
+        "js-cons" "js-get" "js-put" "js-new" "js-expr" "js*" "new")))
+
+  (defconst lint-js-global-namespaces
+    (new globalThis.Set
+      (js-array "globalThis" "Object" "Array" "Buffer" "JSON" "Math" "Number"
+        "Date" "String" "Boolean" "Symbol" "BigInt" "Reflect" "Proxy"
+        "RegExp" "Set" "Map" "WeakMap" "WeakSet" "Promise" "Error"
+        "TypeError" "RangeError" "SyntaxError" "ReferenceError"
+        "URIError" "EvalError" "AggregateError" "Console" "console"
+        "Process" "process" "Uint8Array" "Int8Array" "Uint16Array"
+        "Int16Array" "Uint32Array" "Int32Array" "Float32Array"
+        "Float64Array" "BigInt64Array" "BigUint64Array" "ArrayBuffer"
+        "SharedArrayBuffer" "DataView" "TextEncoder" "TextDecoder"
+        "URL" "URLSearchParams" "AbortController" "AbortSignal"
+        "Headers" "Request" "Response" "WebSocket" "Atomics"
+        "WebAssembly" "Intl" "FinalizationRegistry" "WeakRef" "Deno"
+        "Bun" "window" "document" "navigator" "setTimeout"
+        "clearTimeout" "setInterval" "clearInterval"
+        "queueMicrotask" "structuredClone" "fetch")))
+
+  (defun lint-check-js-global (state scope name span)
+    (when (and (= (funcall typeof-value name) "string") (> (get name :length) 0))
+      (let* ((slash-pos (js-call name :indexOf "/"))
+             (dot-pos (js-call name :indexOf "."))
+             (cut (cond
+                    ((and (>= slash-pos 0) (>= dot-pos 0)) (Math/min slash-pos dot-pos))
+                    ((>= slash-pos 0) slash-pos)
+                    ((>= dot-pos 0) dot-pos)
+                    (t -1)))
+             (prefix (if (>= cut 0) (js-call name :slice 0 cut) name)))
+        (when (and (> (get prefix :length) 0)
+                   (js-call lint-js-global-namespaces :has prefix)
+                   (not (lint-lookup scope prefix)))
+          (lint-emit state "ELI-L0010" span
+            (str "unscoped JavaScript global access: " name))))))
 
   (defun lint-ignored-name-p (name)
     (and (= (funcall typeof-value name) "string")
@@ -2154,6 +2188,7 @@
           ((or (= kind "literal") (= kind "undefined") (= kind "keyword")) nil)
           ((= kind "symbol")
            (let ((name (node-name form)))
+             (lint-check-js-global state scope name span)
              (unless (qualified-name-p name)
                (let ((binding (lint-lookup scope name)))
                  (when binding

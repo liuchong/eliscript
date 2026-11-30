@@ -5,7 +5,15 @@
 
   (defconst text-encoder (new globalThis/TextEncoder))
   (defconst hex-pattern (new globalThis/RegExp "^[0-9a-fA-F]*$" "u"))
-  (defconst option-missing (js-object))
+  (defconst b64-alphabet "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+  (defconst b64-lookup
+    (let ((table (new globalThis/Int16Array 128)))
+      (js-call table :fill -1)
+      (let ((idx 0))
+        (while (< idx 64)
+          (put table (js-call b64-alphabet :charCodeAt idx) idx)
+          (setq idx (1+ idx))))
+      table))
 
   (defun bytes? (value)
     (js-call globalThis/ArrayBuffer :isView value))
@@ -50,6 +58,12 @@
     (unless (and (Number/isSafeInteger value) (>= value 0) (<= value 255))
       (throw (new globalThis/RangeError (str "byte value out of range 0..255: " value))))
     value)
+
+  (defun ensure-data-view-range (data offset width label)
+    (ensure-bytes data label)
+    (unless (and (Number/isSafeInteger offset) (>= offset 0) (<= (+ offset width) (get data :byteLength)))
+      (throw (new globalThis/RangeError (str label " offset out of bounds: " offset))))
+    (new globalThis/DataView (get data :buffer) (get data :byteOffset) (get data :byteLength)))
 
   (defun seq->js-array (value)
     (cond
@@ -99,6 +113,35 @@
            (decoder (new globalThis/TextDecoder "utf-8" (js-object :fatal fatal :ignoreBOM ignore-bom))))
       (js-call decoder :decode data)))
 
+  (defun ascii-encode (text)
+    (unless (= (value-type text) "string")
+      (throw (new globalThis/TypeError "ascii-encode expects a string")))
+    (let* ((len (js-length text))
+           (out (new globalThis/Uint8Array len))
+           (idx 0))
+      (while (< idx len)
+        (let ((code (js-call text :charCodeAt idx)))
+          (when (> code 127)
+            (throw (new globalThis/RangeError (str "non-ASCII code unit at index " idx ": " code))))
+          (put out idx code))
+        (setq idx (1+ idx)))
+      out))
+
+  (defun ascii-decode (data &rest opt-args)
+    (ensure-bytes data "ascii-decode")
+    (let* ((opts (normalize-options opt-args))
+           (fatal (not (or (nil? (get opts "fatal")) (eq (get opts "fatal") false) (undefined? (get opts "fatal")))))
+           (len (get data :length))
+           (chars (js-array))
+           (idx 0))
+      (while (< idx len)
+        (let ((b (aref data idx)))
+          (when (and fatal (> b 127))
+            (throw (new globalThis/RangeError (str "non-ASCII byte at index " idx ": " b))))
+          (js-call chars :push (if (<= b 127) (globalThis/String.fromCharCode b) "\uFFFD")))
+        (setq idx (1+ idx)))
+      (js-call chars :join "")))
+
   (defun bytes-length (data)
     (ensure-bytes data "bytes-length")
     (get data :length))
@@ -108,6 +151,32 @@
     (unless (and (Number/isSafeInteger index) (>= index 0) (< index (get data :length)))
       (throw (new globalThis/RangeError (str "bytes index out of bounds: " index))))
     (aref data index))
+
+  (defun bytes-set! (data index byte-val)
+    (ensure-bytes data "bytes-set!")
+    (unless (and (Number/isSafeInteger index) (>= index 0) (< index (get data :length)))
+      (throw (new globalThis/RangeError (str "bytes-set! index out of bounds: " index))))
+    (put data index (ensure-byte-int byte-val))
+    data)
+
+  (defun bytes-copy (src dst &optional dst-start src-start src-end)
+    (ensure-bytes src "bytes-copy src")
+    (ensure-bytes dst "bytes-copy dst")
+    (let* ((slen (get src :length))
+           (dlen (get dst :length))
+           (ds (if (or (nil? dst-start) (undefined? dst-start)) 0 dst-start))
+           (ss (if (or (nil? src-start) (undefined? src-start)) 0 src-start))
+           (se (if (or (nil? src-end) (undefined? src-end)) slen src-end)))
+      (unless (and (Number/isSafeInteger ds) (>= ds 0) (<= ds dlen))
+        (throw (new globalThis/RangeError (str "bytes-copy dst-start out of bounds: " ds))))
+      (unless (and (Number/isSafeInteger ss) (>= ss 0) (<= ss slen))
+        (throw (new globalThis/RangeError (str "bytes-copy src-start out of bounds: " ss))))
+      (unless (and (Number/isSafeInteger se) (>= se ss) (<= se slen))
+        (throw (new globalThis/RangeError (str "bytes-copy src-end out of bounds: " se))))
+      (let ((count (Math/min (- se ss) (- dlen ds))))
+        (when (> count 0)
+          (js-call dst :set (js-call src :subarray ss (+ ss count)) ds))
+        count)))
 
   (defun bytes-slice (data start &optional end)
     (ensure-bytes data "bytes-slice")
@@ -143,19 +212,91 @@
           (setq pidx (1+ pidx)))
         out)))
 
+  (defun bytes-compare (left right)
+    (ensure-bytes left "bytes-compare")
+    (ensure-bytes right "bytes-compare")
+    (let* ((llen (get left :length))
+           (rlen (get right :length))
+           (limit (Math/min llen rlen))
+           (idx 0)
+           (cmp 0))
+      (while (and (= cmp 0) (< idx limit))
+        (let ((a (aref left idx))
+              (b (aref right idx)))
+          (when (/= a b)
+            (setq cmp (if (< a b) -1 1))))
+        (setq idx (1+ idx)))
+      (if (/= cmp 0)
+          cmp
+        (cond ((< llen rlen) -1) ((> llen rlen) 1) (t 0)))))
+
+  (defun bytes-index-of (haystack needle &optional from-index)
+    (ensure-bytes haystack "bytes-index-of")
+    (let* ((hlen (get haystack :length))
+           (start (cond
+                    ((or (nil? from-index) (undefined? from-index)) 0)
+                    ((Number/isSafeInteger from-index) (if (< from-index 0) 0 from-index))
+                    (t (throw (new globalThis/TypeError "bytes-index-of from-index must be an integer")))))
+           (pat (cond
+                  ((js* "needle instanceof globalThis.Uint8Array") needle)
+                  ((= (value-type needle) "string") (js-call text-encoder :encode needle))
+                  ((Number/isSafeInteger needle)
+                   (ensure-byte-int needle)
+                   (let ((single (new globalThis/Uint8Array 1)))
+                     (put single 0 needle)
+                     single))
+                  (t (throw (new globalThis/TypeError "bytes-index-of needle must be a Uint8Array, string, or byte integer")))))
+           (nlen (get pat :length)))
+      (cond
+        ((> start hlen) -1)
+        ((= nlen 0) start)
+        ((> (+ start nlen) hlen) -1)
+        (t
+         (let ((limit (- hlen nlen))
+               (i start)
+               (found -1))
+           (while (and (< found 0) (<= i limit))
+             (let ((j 0) (ok t))
+               (while (and ok (< j nlen))
+                 (when (/= (aref haystack (+ i j)) (aref pat j))
+                   (setq ok false))
+                 (setq j (1+ j)))
+               (when ok (setq found i)))
+             (setq i (1+ i)))
+           found)))))
+
   (defun bytes-equal? (left right)
-    (ensure-bytes left "bytes-equal?")
-    (ensure-bytes right "bytes-equal?")
-    (let ((len (get left :length)))
-      (if (/= len (get right :length))
-          false
-        (let ((idx 0)
-              (same t))
-          (while (and same (< idx len))
-            (unless (= (aref left idx) (aref right idx))
-              (setq same false))
-            (setq idx (1+ idx)))
-          same))))
+    (= (bytes-compare left right) 0))
+
+  (defun bytes-read-u16-be (data offset)
+    (js-call (ensure-data-view-range data offset 2 "bytes-read-u16-be") :getUint16 offset false))
+
+  (defun bytes-read-u32-be (data offset)
+    (js-call (ensure-data-view-range data offset 4 "bytes-read-u32-be") :getUint32 offset false))
+
+  (defun bytes-read-u32-le (data offset)
+    (js-call (ensure-data-view-range data offset 4 "bytes-read-u32-le") :getUint32 offset t))
+
+  (defun bytes-read-u64-le (data offset)
+    (js-call (ensure-data-view-range data offset 8 "bytes-read-u64-le") :getBigUint64 offset t))
+
+  (defun bytes-write-u16-be (data offset value)
+    (unless (and (Number/isSafeInteger value) (>= value 0) (<= value 65535))
+      (throw (new globalThis/RangeError (str "u16 value out of range 0..65535: " value))))
+    (js-call (ensure-data-view-range data offset 2 "bytes-write-u16-be") :setUint16 offset value false)
+    data)
+
+  (defun bytes-write-u32-be (data offset value)
+    (unless (and (Number/isSafeInteger value) (>= value 0) (<= value 4294967295))
+      (throw (new globalThis/RangeError (str "u32 value out of range 0..4294967295: " value))))
+    (js-call (ensure-data-view-range data offset 4 "bytes-write-u32-be") :setUint32 offset value false)
+    data)
+
+  (defun bytes-write-u32-le (data offset value)
+    (unless (and (Number/isSafeInteger value) (>= value 0) (<= value 4294967295))
+      (throw (new globalThis/RangeError (str "u32 value out of range 0..4294967295: " value))))
+    (js-call (ensure-data-view-range data offset 4 "bytes-write-u32-le") :setUint32 offset value t)
+    data)
 
   (defun bytes->hex (data)
     (ensure-bytes data "bytes->hex")
@@ -183,6 +324,75 @@
         (setq idx (1+ idx)))
       out))
 
+  (defun bytes->base64 (data)
+    (ensure-bytes data "bytes->base64")
+    (let ((len (get data :length))
+          (chunks (js-array))
+          (i 0))
+      (while (< i len)
+        (let* ((b0 (aref data i))
+               (has1 (< (+ i 1) len))
+               (has2 (< (+ i 2) len))
+               (b1 (if has1 (aref data (+ i 1)) 0))
+               (b2 (if has2 (aref data (+ i 2)) 0))
+               (triple (bit-or (bit-or (bit-shift-left b0 16) (bit-shift-left b1 8)) b2))
+               (c0 (aref b64-alphabet (bit-and (bit-shift-right triple 18) 63)))
+               (c1 (aref b64-alphabet (bit-and (bit-shift-right triple 12) 63)))
+               (c2 (if has1 (aref b64-alphabet (bit-and (bit-shift-right triple 6) 63)) "="))
+               (c3 (if has2 (aref b64-alphabet (bit-and triple 63)) "=")))
+          (js-call chunks :push (str c0 c1 c2 c3)))
+        (setq i (+ i 3)))
+      (js-call chunks :join "")))
+
+  (defun decode-b64-char (code)
+    (if (or (< code 0) (>= code 128))
+        -1
+      (aref b64-lookup code)))
+
+  (defun base64->bytes (text)
+    (unless (= (value-type text) "string")
+      (throw (new globalThis/TypeError "base64->bytes expects a string")))
+    (let ((clean (js-call text :replace (new globalThis/RegExp "\\s+" "g") "")))
+      (let ((clen (js-length clean)))
+        (if (= clen 0)
+            (new globalThis/Uint8Array 0)
+          (progn
+            (when (/= (mod clen 4) 0)
+              (throw (new globalThis/Error "base64->bytes expects length divisible by 4")))
+            (let* ((pad (cond
+                          ((js-call clean :endsWith "==") 2)
+                          ((js-call clean :endsWith "=") 1)
+                          (t 0)))
+                   (out-len (- (* (/ clen 4) 3) pad))
+                   (out (new globalThis/Uint8Array out-len))
+                   (in-idx 0)
+                   (out-idx 0))
+              (while (< in-idx clen)
+                (let* ((last-group (= (+ in-idx 4) clen))
+                       (ch0 (js-call clean :charCodeAt in-idx))
+                       (ch1 (js-call clean :charCodeAt (+ in-idx 1)))
+                       (ch2 (js-call clean :charCodeAt (+ in-idx 2)))
+                       (ch3 (js-call clean :charCodeAt (+ in-idx 3)))
+                       (v0 (decode-b64-char ch0))
+                       (v1 (decode-b64-char ch1))
+                       (p2 (and last-group (>= pad 2) (= ch2 61)))
+                       (p3 (and last-group (>= pad 1) (= ch3 61)))
+                       (v2 (if p2 0 (decode-b64-char ch2)))
+                       (v3 (if p3 0 (decode-b64-char ch3))))
+                  (when (or (< v0 0) (< v1 0) (and (not p2) (< v2 0)) (and (not p3) (< v3 0)))
+                    (throw (new globalThis/Error "base64->bytes encountered invalid base64 character")))
+                  (let ((triple (bit-or (bit-or (bit-shift-left v0 18) (bit-shift-left v1 12)) (bit-or (bit-shift-left v2 6) v3))))
+                    (put out out-idx (bit-and (bit-shift-right triple 16) 255))
+                    (setq out-idx (1+ out-idx))
+                    (when (< out-idx out-len)
+                      (put out out-idx (bit-and (bit-shift-right triple 8) 255))
+                      (setq out-idx (1+ out-idx)))
+                    (when (< out-idx out-len)
+                      (put out out-idx (bit-and triple 255))
+                      (setq out-idx (1+ out-idx)))))
+                (setq in-idx (+ in-idx 4)))
+              out))))))
+
   (defun bytes->array (data)
     (ensure-bytes data "bytes->array")
     (let ((items (js-array))
@@ -195,13 +405,28 @@
 
   (export
     array->bytes
+    ascii-decode
+    ascii-encode
+    base64->bytes
     bytes->array
+    bytes->base64
     bytes->hex
+    bytes-compare
     bytes-concat
+    bytes-copy
     bytes-equal?
     bytes-get
+    bytes-index-of
     bytes-length
+    bytes-read-u16-be
+    bytes-read-u32-be
+    bytes-read-u32-le
+    bytes-read-u64-le
+    bytes-set!
     bytes-slice
+    bytes-write-u16-be
+    bytes-write-u32-be
+    bytes-write-u32-le
     bytes?
     hex->bytes
     make-bytes
