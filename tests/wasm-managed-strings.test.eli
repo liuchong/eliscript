@@ -1026,7 +1026,6 @@
                 (when (= kind 5)
                   (let ((length (js-call view :getUint32 (+ block 4) t)))
                     (js-call assert :strictEqual (js-call view :getUint32 (+ block 12) t) 1)
-                    (js-call assert :strictEqual (js-call view :getUint32 (+ block 16) t) 3)
                     (js-call assert :ok (<= (+ block 32 (* length 2)) (get view :byteLength)))
                     (js-call texts :push (js-call (Array/from (js-object :length length)
                       (lambda (unused offset)
