@@ -5,28 +5,50 @@
   (import "node:fs/promises" mkdtemp rm writeFile)
   (import "node:path" resolve)
   (import "node:os" tmpdir)
-  (import "node:url" fileURLToPath)
+  (import "node:url" fileURLToPath pathToFileURL)
   (import "node:child_process" spawnSync)
   (import "../tools/backends/build.mjs" buildBackends)
   (defconst target (if (= (get process :arch) "arm64")
     (if (= (get process :platform) "darwin") "arm64-macos" (if (= (get process :platform) "linux") "arm64-linux" undefined)) undefined))
   (defconst nativeTest (js-call test :skipIf (not target)))
-  (defvar directory undefined) (defvar library undefined)
+  (defvar directory undefined) (defvar library undefined) (defvar mailboxLibrary undefined)
   (defconst signatures (js-object
     :sign-u32 (js-object :arity 1 :parameterTypes (js-array "f64") :resultType "u32")
     :negzero-f64 (js-object :arity 0 :parameterTypes (js-array) :resultType "f64")))
+  (defconst mailboxSignatures (js-object
+    :heap-new (js-object :arity 1 :parameterTypes (js-array "u32") :resultType "u32")
+    :heap-pin (js-object :arity 2 :parameterTypes (js-array "u32" "v64") :resultType "v64")
+    :notify (js-object :arity 2 :parameterTypes (js-array "u32" "v64") :resultType "v64")))
+  (defconst mailboxCapabilities (js-array (js-object :name "source-operation" :module "eliscript.host" :arity 2
+    :parameterTypes (js-array "u32" "v64") :resultType "v64" :abi "managed-host-call")))
   (defconst source
     "\n    (import \"eliscript:memory32\" load-u32 store-f64 f64-from-bits64 bits64-literal)\n    (defun sign-u32 (value) (memory-sig u32 f64) (store-f64 0 value) (load-u32 4))\n    (defun negzero-f64 () (memory-sig f64) (f64-from-bits64 (bits64-literal 0 2147483648)))\n    (export sign-u32 negzero-f64)")
+  (defconst mailboxSource
+    "\n    (import \"eliscript:memory32\" v64-literal)\n    (defun heap-new (n) (memory-sig u32 u32) n)\n    (defun heap-pin (heap argv) (memory-sig v64 u32 v64) (v64-literal 0 0))\n    (defun notify (heap argv) (memory-sig v64 u32 v64) (v64-literal 0 0))\n    (export heap-new heap-pin notify)")
   (defconst host (fileURLToPath (new globalThis.URL "./fixtures/native-node-memory-host.mjs" (js* "import.meta.url"))))
+  (defconst nativeMemoryUrl (get (new globalThis.URL "../tools/backends/native-memory.mjs" (js* "import.meta.url")) :href))
   (defun node () (if (nullish? (get (get process :env) :NODE)) "node" (get (get process :env) :NODE)))
   (defun env () (Object/assign (js-object) (get process :env) (js-object :NODE_OPTIONS "" :BUN_OPTIONS "")))
   (beforeAll (async ()
     (when target
       (setq directory (await (mkdtemp (resolve (tmpdir) "eliscript-native-signed-zero-"))))
       (let* ((backend (await (buildBackends (js-object :outputRoot directory))))
-             (ir (js-call (get backend :compiler) :compile_ir_string source "native-node-signed-zero.eli")))
+             (ir (js-call (get backend :compiler) :compile_ir_string source "native-node-signed-zero.eli"))
+             (memory (await (funcall (js* "(specifier) => import(specifier)") (get (pathToFileURL (resolve (get backend :directory) "memory.mjs")) :href))))
+             (typed (js-call memory :lower_memory_program (js-call (get backend :compiler) :compile_ir_string mailboxSource "native-node-mailbox.eli")))
+             (callBody (js-object :kind "host-call" :type "v64" :value "source-operation" :children
+               (js-array (js-object :kind "local" :type "u32" :value 0 :children (js-array))
+                         (js-object :kind "local" :type "v64" :value 1 :children (js-array)))))
+             (pinFn (js-call (get typed :functions) :find (lambda (fn) (= (get fn :name) "heap-pin"))))
+             (notifyFn (js-call (get typed :functions) :find (lambda (fn) (= (get fn :name) "notify")))))
         (setq library (resolve directory (if (= target "arm64-macos") "memory.dylib" "memory.so")))
-        (await (writeFile library (Uint8Array/from (js-call (get backend :native) :emit_native_memory_library ir target))))))) 120000)
+        (await (writeFile library (Uint8Array/from (js-call (get backend :native) :emit_native_memory_library ir target))))
+        (assert pinFn) (put pinFn :body (globalThis.structuredClone callBody))
+        (assert notifyFn) (put notifyFn :body (globalThis.structuredClone callBody))
+        (put typed :hostCapabilities mailboxCapabilities)
+        (setq mailboxLibrary (resolve directory (if (= target "arm64-macos") "mailbox.dylib" "mailbox.so")))
+        (let ((emission (js-call (get backend :native) :emit_typed_native_memory_artifact typed target (js-object :format "library"))))
+          (await (writeFile mailboxLibrary (Uint8Array/from (get emission :bytes)))))))) 120000)
   (afterAll (async () (when directory (await (rm directory (js-object :recursive t :force t))))))
   (nativeTest "parameter -0 is observed as the f64 sign word and a parameterless f64 result stays -0" (async ()
     (let ((parameters (resolve directory "signed-zero.json")))
@@ -35,4 +57,80 @@
       (let ((result (spawnSync (node) (js-array host parameters) (js-object :cwd directory :encoding "utf8" :timeout 30000 :env (env)))))
         (js-call assert :equal (get result :status) 0 (str (get result :stderr) (get result :stdout)))
         (js-call assert :equal (get result :stdout) "native-node-verified\n")))) 30000)
+  (nativeTest "Node in-process FFI isolates per-Worker mailboxes and keeps full invocation bookkeeping across callbacks" (async ()
+    (let ((driver (resolve directory "mailbox-isolation-driver.mjs"))
+          (workerScript (resolve directory "mailbox-isolation-worker.mjs")))
+      (await (writeFile workerScript
+        (str
+          "import assert from \"node:assert/strict\";\n"
+          "import { parentPort, workerData } from \"node:worker_threads\";\n"
+          "import { openNativeMemory } from " (JSON/stringify nativeMemoryUrl) ";\n"
+          "const { workerId, library, signatures, capabilities, target, barrier } = workerData;\n"
+          "const ready = new Int32Array(barrier);\n"
+          "const tag = BigInt(workerId) << 40n;\n"
+          "let mem = null;\n"
+          "let mode = \"normal\";\n"
+          "let sentinel = new RangeError(\"worker-\" + workerId + \"-first-error\");\n"
+          "let nestedSeen = 0;\n"
+          "mem = await openNativeMemory(library, signatures, {\n"
+          "  initialPages: 1, maximumPages: 2, nativeTarget: target, hostCapabilities: capabilities,\n"
+          "  hostCall(index, heap, argv) {\n"
+          "    assert.equal(index, 0);\n"
+          "    assert.equal(heap, workerId * 100);\n"
+          "    if (mode === \"recurse\") {\n"
+          "      const rem = Number(argv & 0xffn);\n"
+          "      assert.equal(argv >> 40n, BigInt(workerId));\n"
+          "      nestedSeen++;\n"
+          "      if (rem > 0) return mem.invoke(\"notify\", heap, tag | BigInt(rem - 1)) + 1n;\n"
+          "      return tag | 1000n;\n"
+          "    }\n"
+          "    if (mode === \"throw\") throw sentinel;\n"
+          "    if (mode === \"badret\") return 123;\n"
+          "    if (mode === \"close\") { mem.close(); return argv ^ 0x55n; }\n"
+          "    assert.equal(argv >> 40n, BigInt(workerId));\n"
+          "    return (argv + 7n) ^ (BigInt(workerId) << 48n);\n"
+          "  }\n"
+          "});\n"
+          "Atomics.add(ready, 0, 1);\n"
+          "Atomics.notify(ready, 0);\n"
+          "while (Atomics.load(ready, 0) < 2) Atomics.wait(ready, 0, 1, 50);\n"
+          "assert.equal(mem.invoke(\"heap-new\", workerId), workerId);\n"
+          "for (let i = 0; i < 1500; i++) {\n"
+          "  const inp = tag | BigInt(i);\n"
+          "  const exp = (inp + 7n) ^ (BigInt(workerId) << 48n);\n"
+          "  const got = (i & 1) === 0 ? mem.invoke(\"heap-pin\", workerId * 100, inp) : mem.invoke(\"notify\", workerId * 100, inp);\n"
+          "  assert.equal(got, exp, \"worker \" + workerId + \" iter \" + i);\n"
+          "}\n"
+          "mode = \"recurse\";\n"
+          "const recRes = mem.invoke(\"heap-pin\", workerId * 100, tag | 5n);\n"
+          "assert.equal(recRes, (tag | 1000n) + 5n);\n"
+          "assert.equal(nestedSeen, 6);\n"
+          "mode = \"throw\";\n"
+          "let caught = null;\n"
+          "try { mem.invoke(\"heap-pin\", workerId * 100, tag | 1n); } catch (e) { caught = e; }\n"
+          "assert.strictEqual(caught, sentinel);\n"
+          "mode = \"badret\";\n"
+          "assert.throws(() => mem.invoke(\"notify\", workerId * 100, tag | 2n), TypeError);\n"
+          "mode = \"close\";\n"
+          "assert.equal(mem.invoke(\"heap-pin\", workerId * 100, tag | 9n), (tag | 9n) ^ 0x55n);\n"
+          "assert.throws(() => mem.invoke(\"notify\", workerId * 100, tag | 10n), /closed/);\n"
+          "parentPort.postMessage({ ok: true, workerId, nestedSeen });\n")))
+      (await (writeFile driver
+        (str
+          "import assert from \"node:assert/strict\";\n"
+          "import { Worker } from \"node:worker_threads\";\n"
+          "const barrier = new SharedArrayBuffer(4);\n"
+          "const runWorker = (workerId) => new Promise((resolve, reject) => {\n"
+          "  const w = new Worker(" (JSON/stringify workerScript) ", { workerData: { workerId, library: " (JSON/stringify mailboxLibrary) ", signatures: " (JSON/stringify mailboxSignatures) ", capabilities: " (JSON/stringify mailboxCapabilities) ", target: " (JSON/stringify target) ", barrier } });\n"
+          "  let msg = null;\n"
+          "  w.on(\"message\", (m) => { msg = m; });\n"
+          "  w.once(\"error\", reject);\n"
+          "  w.once(\"exit\", (code) => code === 0 ? resolve(msg) : reject(new Error(\"worker exit \" + code)));\n"
+          "});\n"
+          "const results = await Promise.all([runWorker(1), runWorker(2)]);\n"
+          "assert.deepEqual(results, [{ ok: true, workerId: 1, nestedSeen: 6 }, { ok: true, workerId: 2, nestedSeen: 6 }]);\n"
+          "console.log(\"mailbox-workers-verified\");\n")))
+      (let ((result (spawnSync (node) (js-array driver) (js-object :cwd directory :encoding "utf8" :timeout 30000 :env (env)))))
+        (js-call assert :equal (get result :status) 0 (str (get result :stderr) (get result :stdout)))
+        (js-call assert :equal (get result :stdout) "mailbox-workers-verified\n")))) 30000)
 )
