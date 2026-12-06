@@ -1,7 +1,7 @@
 (module tests.compiler-core-project-corpus
   (import "node:test" test)
   (import "node:assert/strict" :default assert)
-  (import "node:fs/promises" mkdtemp mkdir readFile writeFile readdir copyFile rm realpath lstat symlink)
+  (import "node:fs/promises" mkdtemp mkdir readFile writeFile readdir copyFile rm realpath lstat)
   (import "node:path" resolve)
   (import "node:os" tmpdir)
   (import "node:module" createRequire)
@@ -12,7 +12,7 @@
   (import "../tools/backends/compiler-corpus.mjs" loadOriginalCompilerCorpus compilerCorpusRequest)
   (import "../tools/backends/compiler-corpus-project-transport.mjs" buildProject)
   (import "../tools/backends/compiler-corpus-execution.mjs"
-    prepareCompilerCorpusNativeProviders executeCompilerCorpusRecord)
+    prepareCompilerCorpusExecutionScope prepareCompilerCorpusNativeProviders executeCompilerCorpusRecord)
 
   (defun hash (bytes) (js-call (js-call (createHash "sha256") :update bytes) :digest "hex"))
   (defasync directory-hash (directory)
@@ -29,15 +29,13 @@
       (js-call digest :digest "hex")))
   (defasync workspace (run)
     (let ((directory (await (mkdtemp (resolve (tmpdir) "eliscript-core-project-transport-")))))
-      (try (await (funcall run directory))
+      (try
+        (progn
+          (await (prepareCompilerCorpusExecutionScope directory root))
+          (await (funcall run directory)))
         (finally (await (rm directory (js-object :recursive t :force t)))))))
   (defasync actual-compiler (directory)
     (await (mkdir directory (js-object :recursive t)))
-    ;; The actual compiler now has a public Math runtime import, like its
-    ;; persistent-literal imports. Keep the same package baseline as the real
-    ;; out-of-tree builder; the compiler digest still covers only module/maps.
-    (await (mkdir (resolve directory "node_modules") (js-object :recursive t)))
-    (await (symlink root (resolve directory "node_modules/eliscript") "dir"))
     (let* ((manifest (JSON/parse (await (readFile (resolve root "contracts/compiler-parity-corpus.json") "utf8"))))
            (sources (get manifest :bootstrapSources)) (index 0))
       (js-call assert :strictEqual (js-length sources) 13)
@@ -134,6 +132,13 @@
                  (maintained (get original :maintainedSource))
                  (host (get execution :hostSource)))
             (js-call assert :ok record id)
+            (when (= (aref ids index) "public")
+              (let ((dependency (js-call (get record :modules) :find
+                                  (lambda (module) (= (get module :id) "portable/identifier.mjs"))))
+                    (filename "stdlib/portable/identifier.eli"))
+                (js-call assert :ok dependency "the public project archives the JSON identifier dependency")
+                (js-call assert :strictEqual (get dependency :filename) filename)
+                (js-call assert :strictEqual (get dependency :source) (await (readFile (resolve root filename) "utf8")))))
             (js-call assert :strictEqual (get original :sourceSha256) (hash source))
             (js-call assert :strictEqual (get execution :runtimeProfile) "compiler")
             (js-call assert :strictEqual (get execution :requiresBun) t)

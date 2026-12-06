@@ -22,22 +22,15 @@
   (defconst core-stdlib-complete-title "Eliscript core modules compile and execute against runtime protocols")
   (defconst core-project-plans (js-array
     (js-object :id "core" :assertion "stable protocol and core algorithms build as one project across Bun and Node"
-      :marker "protocol.eli"
-      :names (js-array "protocol" "collection" "transient" "transducer" "seq" "data" "set" "order" "string" "interop/object"))
+      :marker "protocol.eli")
     (js-object :id "utility" :assertion "stable portable utility modules build as one project across Bun and Node"
-      :marker "portable/sequence.eli"
-      :names (js-array "portable/sequence" "portable/text" "portable/object" "portable/data"))
+      :marker "portable/sequence.eli")
     (js-object :id "persistent-values" :assertion "persistent value library builds as one project and executes under Bun and Node"
-      :marker "persistent-vector.eli"
-      :names (js-array "bit" "persistent-list" "persistent-vector" "persistent-map" "persistent-set" "value"))
+      :marker "persistent-vector.eli")
     (js-object :id "value-text" :assertion "identifier metadata and data text build as one project across Bun and Node"
-      :marker "portable/data-text.eli"
-      :names (js-array "bit" "portable/data-text" "portable/identifier" "portable/metadata" "persistent-list" "persistent-map" "persistent-set" "persistent-vector" "value")
-      :entries (js-array "portable/identifier" "portable/metadata" "portable/data-text"))
+      :marker "portable/data-text.eli")
     (js-object :id "public" :assertion "public state interop result JSON and numeric modules build across hosts"
-      :marker "state.eli"
-      :names (js-array "bit" "interop/js" "json" "numeric" "persistent-list" "persistent-map" "persistent-set" "persistent-vector" "result" "state" "value")
-      :entries (js-array "state" "interop/js" "result" "json" "numeric"))))
+      :marker "state.eli")))
   (defconst titles (js-array
     "persistent literals and quoted data preserve language value categories"
     "hash-map rejects incomplete pairs in both compilers"
@@ -273,7 +266,7 @@
             "  (unless (and (= (js-length (get map :sources)) 1) (= (js-length (get map :sourcesContent)) 1))\n"
             "   (throw (new globalThis.Error \"original host-only CLI map lost its single source\")))\n"
             "  (put map :file (basename id))\n"
-            "  (put map :sources (js-array (relative (dirname (resolve \"/seed-output\" id)) (resolve \"/sources\" filename))))\n"
+            "  (put map :sources (js-array (relative (dirname (resolve \"seed-output\" id)) (resolve \"sources\" filename))))\n"
             "  (await (mkdir (dirname output) (js-object :recursive t)))\n"
             "  (let ((comment (+ \"//# sourceMappingURL=\" (basename (+ id \".map\")) \"\\n\")))\n"
             "   (await (writeFile output (if (js-call javascript :endsWith comment) javascript (+ javascript comment)))))\n"
@@ -666,6 +659,21 @@
                     :libraryAlgorithms "complete original selected core and usage modules"
                     :sourceMaps "actual selected compiler companion JavaScript source maps; selected binary algorithms remain selected"))))))))))
 
+  (defun core-project-module-names (binding)
+    (let* ((declarations (aref (get binding :items) 1))
+           (items (get declarations :items)))
+      (unless (and (head-p declarations "js-array") (> (js-length items) 1))
+        (throw (new globalThis.TypeError "original core project modules must be a nonempty literal array")))
+      (js-call (js-call items :slice 1) :map (lambda (declaration)
+        (let ((fields (get declaration :items)))
+          (unless (and (head-p declaration "js-array") (= (js-length fields) 3))
+            (throw (new globalThis.TypeError "original core project module must declare its name and namespace")))
+          (let ((name (aref fields 1)))
+            (unless (and (= (get name :kind) "literal") (= (value-type (get name :value)) "string")
+                         (> (js-length (get name :value)) 0))
+              (throw (new globalThis.TypeError "original core project module name must be a nonempty string literal")))
+            (get name :value)))))))
+
   (defasync add-core-project-records (options)
     (let ((locators (get options :locators)) (bootstrap-sources (get options :bootstrapSources)))
       (when (js-call locators :some (lambda (item) (= (get item :file) core-stdlib-suite)))
@@ -710,6 +718,7 @@
                      (timeout-node (when (> (js-length (get case-node :items)) 3) (aref (get case-node :items) 3)))
                      (entries-pair (find-let-pair case-node "entries"))
                      (modules-pair (find-let-pair case-node "modules"))
+                     (module-names (core-project-module-names modules-pair))
                      (report-let (one (walk case-node (lambda (node) (binding-p node "report"))) "project report"))
                      (report-assertion (aref (get report-let :items) 2))
                      (map-loop (one (walk case-node (lambda (node)
@@ -722,14 +731,11 @@
                 (unless (and timeout-node (= (get timeout-node :kind) "literal")
                              (Number/isSafeInteger (get timeout-node :value)) (> (get timeout-node :value) 0))
                   (throw (new globalThis.TypeError "original complete core project deadline changed")))
-                (while (< n-idx (js-length (get plan :names)))
-                  (let* ((name (aref (get plan :names) n-idx)) (filename (+ "stdlib/" name ".eli")))
+                (while (< n-idx (js-length module-names))
+                  (let* ((name (aref module-names n-idx)) (filename (+ "stdlib/" name ".eli")))
                     (js-call modules :push (js-object :id (+ name ".mjs") :filename filename :source (await (funcall text filename)))))
                   (setq n-idx (1+ n-idx)))
-                (let* ((entry-files (js-call (if (get plan :entries) (get plan :entries) (get plan :names))
-                         :map (lambda (name) (+ "stdlib/" name ".eli"))))
-                       (entries-expr (js-call (js-call entry-files :map (lambda (name) (JSON/stringify name))) :join " "))
-                       (host-eli (+
+                (let* ((host-eli (+
                          "(module original.core-project-host\n"
                          "(import \"bun:test\" expect)\n"
                          "(import \"node:process\" :default process)\n"
@@ -757,7 +763,7 @@
                          "                :root (resolve ROOT \"stdlib\")\n"
                          "                :outDir (resolve directory \"report\")\n"
                          "                :useCache false\n"
-                         "                :entries (js-call (js-array " entries-expr ") :map (lambda (name) (resolve ROOT name)))\n"
+                         "                :entries (js-call entries :map (lambda (name) (resolve ROOT (str \"stdlib/\" name \".eli\"))))\n"
                          "                :moduleDirectory (resolve product \"bootstrap/compiler\")\n"
                          "                :compiler selectedCompiler))))\n"
                          "             (report (get build :report)))\n"
@@ -769,7 +775,7 @@
                        (host-js (emit-ir-string (compile-ir-string host-eli (+ "original-core-project-" (get plan :id) "-host.eli"))))
                        (coverage (bind-suite-coverage locators core-stdlib-suite id assertion (get bound :contains))))
                   (funcall add (js-object :id id :kind "project" :coverage coverage :modules modules
-                    :entry (+ (aref (get plan :names) 0) ".mjs")
+                    :entry (+ (aref module-names 0) ".mjs")
                     :request (Object/assign (js-object) (copy (get runtime-plan :request))
                       (js-object :entries (js-call modules :map (lambda (m) (get m :id))) :resolveImports t :phased t :sourceMap t))
                     :execution (js-object :kind "original-program"
