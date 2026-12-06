@@ -46,7 +46,7 @@
                    "(import \"node:fs/promises\" :as fileIO)\n(import \"node:fs\" :as syncIO)\n"
                    "(import \"node:crypto\" createHash)\n(import "
                    (JSON/stringify (get (pathToFileURL (resolve root "tools/backends/compiler-session.mjs")) :href))
-                   " forEachCompilerMetadataChunk)\n(defun makeUnit (&rest arguments)\n(let ((open (if (> (js-length arguments) 0) (aref arguments 0) (get fileIO :open)))"
+                   " forEachCompilerMetadataChunk forEachCompilerIRChunk)\n(defun makeUnit (&rest arguments)\n(let ((open (if (> (js-length arguments) 0) (aref arguments 0) (get fileIO :open)))"
                    " (writeSync (if (> (js-length arguments) 1) (aref arguments 1) (get syncIO :writeSync))) "
                    (js-call (js-call names :map (lambda (name) (str "(" name " undefined)"))) :join " ") ")\n"
                    (js-call definitions :join "\n")
