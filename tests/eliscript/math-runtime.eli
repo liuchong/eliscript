@@ -386,6 +386,24 @@
               (lambda (pair)
                 (exact (funcall helper (aref pair 0) (aref pair 1))
                        (funcall (get native-arithmetic key) (aref pair 0) (aref pair 1)))))))))
+    (let ((trunc (Object/getOwnPropertyDescriptor globalThis.Math "trunc")))
+      (try
+        (Object/defineProperty globalThis.Math "trunc" (js-object
+          :value (lambda (unused) (throw "numeric remainder must not call Math.trunc"))))
+        (js-call (js-array (js-array 5e-324 3)
+                           (js-array 0.125 3)
+                           (js-array 31.875 4)
+                           (js-array 1000000006.9999999 1000000007)
+                           (js-array 4294967295 2)
+                           (js-array 4294967296 2)
+                           (js-array 4503599627370495.5 2147483647)
+                           (js-array 9007199254740991 2147483647)
+                           (js-array 9007199254740991 2147483647.5)
+                           (js-array 9007199254740992 2147483648))
+          :forEach (lambda (pair)
+            (let ((a (aref pair 0)) (b (aref pair 1)))
+              (exact (numericRem a b) (funcall (get native-arithmetic "rem") a b)))))
+        (finally (Object/defineProperty globalThis.Math "trunc" trunc))))
     (let ((operators (js-array "<" "<=" ">" ">=" "!=" "===" "bogus" undefined))
           (relation-pairs
             (js-array

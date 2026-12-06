@@ -126,10 +126,14 @@
       (js* "a / b") (numeric-div-slow a b)))
   (defun numericRem (a b)
     (if (and (eq (js* "typeof a") "number") (eq (js* "typeof b") "number"))
-      (if (and (host-greater a 0) (host-less a 9007199254740992) (eq (js* "Math.trunc(a)") a)
-               (host-greater b 0) (eq (js* "b | 0") b))
+      (if (and (host-greater a 0) (host-less a 9007199254740992)
+               (host-greater b 0) (eq (js* "(b | 0)") b))
         (let ((d (js* "a / b")))
           (if (host-less d 2147483648)
+            ;; With a positive integer divisor, an accepted nonzero quotient
+            ;; gives an exact integer product between a/2 and a. Subtraction
+            ;; is exact there even for a fractional dividend. If division
+            ;; rounded across a quotient boundary, use the native remainder.
             (let ((r (js* "a - (d | 0) * b")))
               (if (and (host-greater-equal r 0) (host-less r b)) r (js* "a % b")))
             (js* "a % b")))
