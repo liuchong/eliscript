@@ -176,6 +176,63 @@
             (js-call assert :deepStrictEqual (js-call trace :map (lambda (entry) (get entry :status)))
               (js-array "returned" "returned" "returned" "returned" "returned" "failed" "failed" "failed")))))))))
 
+  (test "disposable Native sequences consume owned products while preserving the complete public archive"
+    (async ()
+      (await (workspace (async (directory)
+        (let* ((target (if (= (get globalThis.process :platform) "linux") "arm64-linux" "arm64-macos"))
+               (calls (js-array))
+               (product (lambda () (js-object
+                 :target "native" :nativeTarget target :nativeFormat "library" :entry "main.mjs"
+                 :bytes (js-array 1 2 10 255) :descriptor (js-object :heap "test")
+                 :typed (js-object :abi "memory-u32" :exports (js-array)
+                   :functions (js-array (js-object :name "main" :arity 0 :parameterTypes (js-array)
+                     :resultType "f64" :body (js-array (js-object :kind "constant" :value -0.0)))))
+                 :debug (js-object :location (js-array 1 3) :source "入口\ud800"))))
+               (wire (lambda (_state text)
+                 (js-call assert :strictEqual (get (JSON/parse text) :target) "native")
+                 (js-call calls :push "wire")
+                 (encodeCompilerIR (funcall product))))
+               (driver (js-object
+                 :compiler_session_new (lambda () (js-object))
+                 :compiler_session_close (lambda () nil)
+                 :compiler_session_request wire
+                 :compiler_session_project_owned (lambda (handler _state text)
+                   (js-call assert :strictEqual handler wire)
+                   (js-call assert :strictEqual (get (JSON/parse text) :target) "native")
+                   (js-call calls :push "owned")
+                   (js-object :format "eliscript-compiler-owned-project" :value (funcall product)))))
+               (session (await (createCompilerSession (js-object :host "javascript" :compiler driver))))
+               (request (js-object :operation "project" :modules (js-array) :entry "main.mjs"))
+               (record (js-object :id "native-sequence-product" :kind "sequence"
+                 :expected (js-object :kind "sequence")
+                 :original (js-object :suite "tests/compiler-matrix-selfhosted.test.mjs")
+                 :steps (js-array (js-object :id "first" :request request)
+                   (js-object :id "repeat" :request request :sameProductAs "first"))))
+               (execute (async (name current disposable)
+                 (let* ((scope (join directory name)) (cell (js-object :records (js-array)))
+                        (metadata (js-object :cells (js-array cell)))
+                        (corpus (js-object :document (js-object :evidence (js-array)))))
+                   (await (matrix-case-execution current 0 "javascript" "native" session undefined scope
+                     metadata (join scope "matrix.json") corpus (js-object) (js-object) cell nil nil disposable))
+                   (let* ((outcome (aref (get cell :records) 0))
+                          (artifact-directory (join (get outcome :directory) "sequence-first"))
+                          (typed (await (readFile (join artifact-directory "typed.json") "utf8"))))
+                     (js-call assert :strictEqual (get outcome :verification) "equivalent")
+                     (js-call assert :ok (Object/is (get (aref (get (aref (get (JSON/parse typed) :functions) 0) :body) 0) :value) -0.0))
+                     (js-object :identity (get (await (readCompilerMetadata (join artifact-directory "product.json"))) :identitySha256)
+                       :typed typed :debug (await (readFile (join artifact-directory "debug.json") "utf8"))))))))
+          (try
+            (let* ((published (await (funcall execute "wire" record false)))
+                   (owned (await (funcall execute "owned" record t)))
+                   (raw (globalThis.structuredClone record)))
+              (js-call assert :deepStrictEqual owned published)
+              (js-call assert :deepStrictEqual calls (js-array "wire" "wire" "owned" "owned"))
+              (put (aref (get raw :steps) 0) :expectFields
+                (js-array (js-object :path (js-array "typed" "abi") :value "memory-u32")))
+              (js-call assert :deepStrictEqual (await (funcall execute "raw" raw t)) published)
+              (js-call assert :deepStrictEqual calls (js-array "wire" "wire" "owned" "owned" "wire" "wire")))
+            (finally (await (js-call session :close))))))))))
+
   (test "binary matrix negotiation prefers advertised graph events with tree and ground fallbacks"
     (lambda ()
       (js-call assert :strictEqual (matrix-response-mode (js-array "events" "graph-events")) "graph-events")

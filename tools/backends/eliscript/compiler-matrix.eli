@@ -862,6 +862,16 @@
            (not (and execution (field execution "compilerGenerations")))
            (/= exec-kind "compiler-session-program"))))
 
+  (defun matrix-owned-native-sequence-p (record host target compact-native-typed options)
+    (and compact-native-typed (= host "javascript") (= target "native")
+         (= (get record :kind) "sequence") (undefined? (get options :compare))
+         ;; A sequence inspecting a binary response directly keeps the public
+         ;; wire representation. The remaining steps inspect archived products.
+         (js-call (get record :steps) :every (lambda (step)
+           (js-call (Object/keys step) :every (lambda (key)
+             (js-call (js-array "id" "request" "backendTarget" "entry" "artifact"
+                                "error" "sidecars" "sameProductAs") :includes key)))))))
+
   (defasync matrix-case-prepare (record index host target session mode cell-directory metadata corpus execution-options options cell
                                  literal-sources literal-identity defer-commit &optional compile-fn compact-native-typed)
     (aborted (get options :signal))
@@ -874,7 +884,8 @@
                       (matrix-spread options (js-object :sourceAssets (get (get corpus :document) :evidence)
                         :literalSources literal-sources :literalSourceIdentity literal-identity))))
            (response undefined) (product undefined) (execution-started false) (compile-error undefined) (has-compile-error false)
-           (trace (js-array)))
+           (trace (js-array))
+           (owned-sequence (matrix-owned-native-sequence-p record host target compact-native-typed options)))
       (unless defer-commit
         (js-call (get cell :records) :push outcome)
         (unless (undefined? runtime-acceptance)
@@ -905,7 +916,10 @@
                    (matrix-spread event (js-object :phase "record-request-start"))))
                  (try
                    (js-call sorted-response-cache :delete session)
-                   (let ((result (await (js-call session :request input (matrix-suite-request-options mode request-options input)))))
+                   (let* ((forwarded (matrix-suite-request-options mode request-options input))
+                          (result (await (if owned-sequence
+                            (requestOriginalCompilerProduct session input forwarded)
+                            (js-call session :request input forwarded)))))
                      (put (aref trace position) :status "returned") result)
                    (catch error (put (aref trace position) :status "failed") (throw error))
                    (finally
@@ -934,8 +948,12 @@
                :transportEvidence (js-object) :sourceAssets (get (get corpus :document) :evidence)
                :literalSources literal-sources :literalSourceIdentity literal-identity
                :archiveProduct (async (value &optional name product-target)
-                 (await (archiveProduct value (if (undefined? product-target) target product-target)
-                   (join directory (relative-identity (if (undefined? name) "product" name)))))))))
+                 (let ((selected (if (undefined? product-target) target product-target))
+                       (path (join directory (relative-identity (if (undefined? name) "product" name)))))
+                   ;; Keep the complete typed archive and its identity. Only
+                   ;; hand off a response that the compiler itself owns.
+                   (await (archive-stage3-product value selected path false
+                     (and owned-sequence (isOwnedCompilerBuildProduct value)))))))))
         (try
           (progn
             (unless (nil? request)
