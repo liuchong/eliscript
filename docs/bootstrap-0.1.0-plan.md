@@ -1069,3 +1069,12 @@ tree 与报告 SHA，保持当前性能 NOT ACCEPTED，原 run、manifest、mark
 Native typed-memory 发射器按使用次数将高频整数字和 Val64 局部量分配给 AAPCS64 被调用者保存的寄存器。现有 Native 内存四套 40 项功能用例通过，覆盖真实 WASM 对照、零初始化、异常、间接调用及 Seed 固定点。对同源完整树遍历产物比较机器码，`root-scope-enter` 的 FP 相对局部读取由 70 减至 11，写入由 32 减至 10。完整代码段由 24,854,232 字节增至 25,031,792 字节。该变化只证明生成的访存指令减少，原时限仍按完整语料执行结果判定。
 
 S1 收口实测（2026-11-23，`arm64-macos`）：Native 数值微基准（`tools/backends/results/native-macos-arm64.json`）在启用寄存器分配后 `productionPassed: true`（`recurrence-batch` **1.97x**，`1.426ms` vs `2.812ms`；`escape-grid-batch` **1.10x**，`1.799ms` vs `1.980ms`；`recurrence-tiny-batch` **1.23x**，`1.242ms` vs `1.527ms`），对照关闭寄存器分配基线 `productionPassed: false`（`0.57x` / `0.23x` / `0.11x`）；`tests/native-memory-long-branches.test.mjs` 与 `tests/native-backend.test.mjs` 合计 `41/41` 通过。Stage3 三目标 `small` 功能语料（`corpusRecordsSha256`: `58620631cce04189ac99bfbff994c44105681565f9a317c5ed2cf52c859c4e0f`）全数等价通过：`javascript` `810/810`（`2` `cancelled`、`6` `resource-deferred`、`0` 失败），`wasm` `769/769`（`35` `cancelled`、`14` `resource-deferred`、`0` 失败），`native` `769/769`（`35` `cancelled`、`14` `resource-deferred`、`0` 失败）。
+
+### 0.1.5 发布后原规模压力语料复跑
+
+基线签名提交 `7972743c` 在 `arm64-macos` 用 GNU Emacs 32.0.50、Node 24.22.3 和 Bun 1.4.5 完成 Stage 0→3 干净重建，355 个 Stage 2／Stage 3 文件逐字节一致。正式编译器源码摘要为 `e6a30bac6e1394f5478d174bd9645bf6654d13e3cf7fe23efe6d8091f909b478`，Stage 3 制品摘要为 `01d55762701f38010ef2ef31c8563a562d3b653bbfc91616b5f9f6325e3f8d7f`，严格语料摘要为 `83ef9bd85a641345726bca9774d2d5b0e12d2926e503cb186fd13208b203f170`。语料有 769 条记录、1,308 项覆盖。
+
+- 表 A 的 14 条记录在 Managed WASM 和 Native 中各完整执行一次，28 条均按各自的正式对照规则得到 `equivalent`。严格语料未设置功能档或性能延期，也保留现行记录声明的宿主限时。两种目标中各有六条 Map／Set 记录的整条耗时超过表 A 历史记录的 30 秒线。基线完整语料的语义通过记录与历史墙钟门分别登记。
+- Native 的完整 Tree Walk 与 Zipper 分别用 18.124 秒、19.839 秒完成，对应两条记录的原 30 秒宿主门通过。百万 Map 与 Set 的完整双宿主记录各自声明 180 秒宿主时限，整条分别用 85.071 秒、84.888 秒，两条均通过原规模行为对照。
+- 本地严格 Managed WASM 的 734 条适用记录全部通过。另有 33 条属于已取消的二进制编译器宿主范围，2 条移交 `make test` 执行原套件。这 35 条均单列。表 B 的 44 条历史 WASM 延期记录当前均等价，编译、归档与执行合计均在 30 秒内。序列语料 `original-managed:sequence-data:node:auto-65536` 计入独立对照后总耗时为 35.642 秒。
+- 以上是该基线的实跑结果。最终冻结候选仍需完成适用门禁，容量契约也待定案。发布证据按最终候选的签名提交和实际制品归档。
