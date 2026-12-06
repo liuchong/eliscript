@@ -119,8 +119,8 @@
 
   ;; Complete artifact-archive, package, sequence, record-grid and measured large-runtime files retain every original case and
   ;; deadline; IR ingress retains every active JavaScript compiler case.
-  ;; Its process belongs to the caller's controlled-run tree (24 GiB build
-  ;; hard ceiling); the smaller file-supervisor ceiling is intentionally absent.
+  ;; The caller's controlled-run tree enforces the hard ceiling. Parallel
+  ;; admission counts this process without imposing a per-file ceiling on it.
   ;; stdout/stderr are forwarded as streams, never accumulated by this driver.
   (defasync runFunctionalChild (file arguments &rest configuration)
     (let* ((options (if (> (js-length configuration) 0) (aref configuration 0) (js-object)))
@@ -332,13 +332,13 @@
         (if use-parallel
           (progn
             (raiseProcessMaxListeners 64)
-            (when (js-call plans :some (lambda (p) (or (= (get p :kind) "ordinary") (= (get p :kind) "mixed"))))
+            (when (> (js-length plans) 0)
               (let ((use-agg (and (nullish? (field environment "ELISCRIPT_TEST_TOTAL_RSS_BYTES"))
                                   (nullish? (field options "limits"))
                                   (not (nullish? (get parallel-config :aggregateCeilingBytes))))))
                 (setq shared-supervisor (await (if use-agg
-                  (startResourceSupervisor (js-object :aggregateCeilingBytes (get parallel-config :aggregateCeilingBytes)))
-                  (startResourceSupervisor))))))
+                  (startResourceSupervisor (js-object :includeRunnerTree t :aggregateCeilingBytes (get parallel-config :aggregateCeilingBytes)))
+                  (startResourceSupervisor (js-object :includeRunnerTree t)))))))
             (let* ((order (lptFileIndices plans (lambda (p) (get p :file))))
                    (shard-buckets (new globalThis.Map))
                    (can-intra-shard (>= (get parallel-config :maxWorkers) 4))

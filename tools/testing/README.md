@@ -12,6 +12,10 @@ Standalone parallel test execution, resource supervision, IR caching, and profil
 - [`profile-store.eli`](./profile-store.eli) — Rolling EWMA store (`0.7 * latest + 0.3 * previous`) of per-file wall-clock elapsed time and peak RSS (`eliscript-test-profile-v1`), plus the last-failed ledger (`eliscript-test-failures-v1`) used by `--rerun-failed`.
 - [`reporter.eli`](./reporter.eli) — Structured suite telemetry summarizer (`eliscript-test-report-v1`) computing passed/failed/unstarted/cancelled counts, CPU-to-wall speedup, peak aggregate RSS, admission pauses, and slowest test files, writing `.eliscript-cache/test-results/latest-report.json` and formatting concise console summaries.
 
+Parallel functional scopes count the runner and all its test subprocesses in
+aggregate RSS, including suites that run directly under the outer process
+guard. Per-file ceilings apply to tests launched by the file supervisor.
+
 ## CLI Flags & Environment Controls
 
 - `--keep-going` or `ELISCRIPT_TEST_KEEP_GOING=1`: Continue dispatching queued test files after individual failures instead of halting on non-fatal suite errors.

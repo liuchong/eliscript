@@ -70,7 +70,7 @@
             (when (and (not (js-call owned :has (get row :pid))) (js-call owned :has (get row :ppid)))
               (js-call owned :set (get row :pid) row) (setq changed t))))))
       (js-call owned :forEach (lambda (row) (js-call known :set (get row :pid) (get row :birth)))) owned))
-  (defun evaluateResourceUsage (snapshot roots limits)
+  (defun evaluateResourceUsage (snapshot roots limits &optional runner-known)
     (let ((total-bytes 0) (counted (new globalThis.Set)) (trees (js-array)))
       (js-call roots :forEach (lambda (root)
         (let ((owned (collectOwnedProcesses snapshot root (get root :known))) (rss-bytes 0))
@@ -79,6 +79,12 @@
             (unless (js-call counted :has (get row :pid))
               (setq total-bytes (+ total-bytes (get row :rssBytes))) (js-call counted :add (get row :pid)))))
           (js-call trees :push (js-object :id (get root :id) :file (get root :file) :rssBytes rss-bytes)))))
+      (when runner-known
+        ;; Include the runner and its direct test children in aggregate RSS.
+        ;; Only guarded jobs are subject to the individual tree limit.
+        (js-call (collectOwnedProcesses snapshot (js-object) (new globalThis.Map runner-known)) :forEach (lambda (row)
+          (unless (js-call counted :has (get row :pid))
+            (setq total-bytes (+ total-bytes (get row :rssBytes)))))))
       (let ((exceeded (js-call trees :find (lambda (tree) (> (get tree :rssBytes) (get limits :treeBytes))))))
         (js-object :trees trees :totalBytes total-bytes :violation
           (cond (exceeded (Object/assign (js-object :kind "tree") exceeded (js-object :limitBytes (get limits :treeBytes))))
@@ -211,7 +217,8 @@
         (send globalThis.process (js-object :type "launcher-ready" :pid (get globalThis.process :pid) :token token)))))
 
   (defasync supervisor-main ()
-    (let ((active (new globalThis.Map)) (limits nil) (aggregate-limits nil) (stopped false) (stop-sampling (lambda () nil)) (heartbeat nil))
+    (let ((active (new globalThis.Map)) (limits nil) (aggregate-limits nil) (stopped false)
+          (stop-sampling (lambda () nil)) (heartbeat nil) (runner-known nil))
       (letfn ((stop-all (outcome &rest arguments)
         (funcall (async ()
           (unless stopped
@@ -250,13 +257,17 @@
                     (unless stopped
                       (js-call active :forEach (lambda (entry) (send (get entry :guard) (js-object :type "heartbeat"))))
                       (send globalThis.process (js-object :type "health")))) SAMPLE_MS))
-                  (js-call (readProcessSnapshot) :then (lambda ()
+                  (js-call (js-call (readProcessSnapshot) :then (lambda (rows)
                     (unless stopped
+                      (when (get message :includeRunnerTree)
+                        (let* ((pid (get globalThis.process :ppid)) (row (js-call rows :get pid)))
+                          (unless row (throw (new globalThis.Error "resource monitor cannot identify its parent runner")))
+                          (setq runner-known (new globalThis.Map (js-array (js-array pid (get row :birth)))))))
                       (setq stop-sampling (start-sampling (async ()
                         (let* ((rows (await (readProcessSnapshot)))
                                (roots (js-call (js-call (Array/from (js-call active :values)) :filter (lambda (entry) (get entry :running)))
                                         :map (lambda (entry) (get entry :root))))
-                               (usage (evaluateResourceUsage rows roots aggregate-limits)))
+                               (usage (evaluateResourceUsage rows roots aggregate-limits runner-known)))
                           (unless stopped
                             (let* ((trees (get usage :trees)) (peak-tree 0) (ti 0))
                               (while (< ti (js-length trees))
@@ -272,8 +283,8 @@
                           (when (get usage :violation)
                             (await (stop-all (js-object :failure "resource-limit" :exitCode 1 :resource (get usage :violation)))))))
                         (lambda (error) (stop-all (monitor-outcome error)))))
-                      (send globalThis.process (js-object :type "ready"))))
-                    (lambda (error) (stop-all (monitor-outcome error)))))
+                      (send globalThis.process (js-object :type "ready")))))
+                    :catch (lambda (error) (stop-all (monitor-outcome error)))))
                 (catch error (stop-all (js-object :failure "invalid-resource-limit" :message (get error :message) :exitCode 1)))))
             ((and (= (optional-field message "type") "run") limits (not stopped))
               (let* ((token (randomUUID))
@@ -362,9 +373,9 @@
           (when (> (- (Date/now) last-health) HEALTH_TIMEOUT_MS)
             (fail (js-object :failure "monitor-unavailable" :exitCode 1 :message "external resource guard stopped responding"))
             (js-call guard :kill "SIGKILL"))) SAMPLE_MS))
-        (send guard (if (nullish? aggregate-ceiling)
-                        (js-object :type "init" :limits limits)
-                      (js-object :type "init" :limits limits :aggregateCeilingBytes aggregate-ceiling)))
+        (send guard (js-object :type "init" :limits limits
+                      :aggregateCeilingBytes (if (nullish? aggregate-ceiling) undefined aggregate-ceiling)
+                      :includeRunnerTree (= (get options :includeRunnerTree) t)))
         (await ready)
         (let ((result (js-object
           :run (lambda (request)
