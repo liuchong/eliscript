@@ -1,1 +1,179 @@
-{"format":"eliscript-worker-value-stream-probe","verified":true,"withinBudget":true,"dataset":{"kind":"ascii-string-round-trip","logicalMiB":256,"logicalBytes":268435456,"sha256":"8531f9720e3f5ce15fde831a4c677c501b3ef320d4f156c1248299cd9955392d"},"transport":{"encoding":"eliscript-value","framing":"eliscript-value-chunks","argumentChunks":1058,"responseChunks":1058,"maxChunkBytes":262144,"maxEventsPerChunk":512,"maxTextPartUnits":8192},"memory":{"unit":"KiB","sampleCount":1057,"emacs":{"baseline":69888,"peak":1628688,"delta":1558800,"peakMiB":1590.515625},"worker":{"baseline":34976,"peak":693664,"delta":658688,"peakMiB":677.40625},"combinedPeak":2322352,"combinedPeakMiB":2267.921875,"sumOfProcessPeaks":2322352},"budgetsMiB":{"emacsPeak":2048,"workerPeak":1024,"combinedPeak":2560},"timingsMs":{"datasetConstruction":20.151853561401367,"sourceHash":486.14001274108887,"roundTrip":202830.23595809937,"resultHash":543.9820289611816,"worker":{"moduleLoadMs":8.324916999990819,"moduleCacheHit":false,"moduleDigest":"(1796560988674712834 . 1000000000):917:570203969:16777231","sourceMapLoaded":true,"sourceMapCount":1,"executionMs":102.37829200000851,"serializationMs":37710.75787500001,"workerMs":202774.51891699998,"valueStream":{"framing":"eliscript-value-chunks","argumentChunks":1058,"responseChunks":1058,"maxChunkBytes":262144,"maxEventsPerChunk":512,"maxTextPartUnits":8192}},"total":203906.58617019653},"host":{"systemType":"darwin","systemConfiguration":"aarch64-apple-darwin27.2.0","emacsVersion":"32.0.50","bunVersion":"1.4.5"},"source":{"digest":"724614c3c4b0c1a375ff32465ba7fa35c68e27f8d2f3a163e4c8e7ef16ff8581","files":[{"file":"runtime/worker.mjs","sha256":"c30190493aac51fc80ebe962bfd0e1e0176fcc32a7f53d7e8d4e47ef7bfe02a4"},{"file":"runtime/worker-value-stream.mjs","sha256":"fcf3e80e0e2ce00163cd3e1e1d1c328ac637c4e8d6d1ea7a0aa5cad35367ccc2"},{"file":"tools/worker/eliscript-worker.el","sha256":"5802675370853260f449bbaf507fdcb2a4f24b8c148187d98c1d8e3b59497fd5"},{"file":"tools/worker/eliscript-value-stream.el","sha256":"3df0864b1189a3ddf5dc46982796a14249d6164771578eccd733d2ff6af1948d"},{"file":"tools/worker/value-stream-probe.el","sha256":"d26f3eb1fb717332690c9ac9ceb35580861a1bcdd587334bf505f814ccdd36fc"},{"file":"tests/fixtures/worker-value-stream-probe.mjs","sha256":"2a931b5526d2d4940e664d4c8f9190965f4514f0d87943c99765a3d3d05dc73f"},{"file":"bootstrap/runtime/memory.eli","sha256":"d7958851bef439a163edca23a62d04ce0fd661b7d95f17273dab33a754884adc"},{"file":"tools/runtime/unicode-case-runtime.el","sha256":"56dd3805acc9380df56c8e45c4c1b99858927e955aa4c8e3d48eaac8697b3505"},{"file":"runtime/array-text.mjs","sha256":"d790f27e748a6a0e91fa39642d8c0c3b2c35fa3d0a83b80fdc48517eb4ea20b5"},{"file":"runtime/errors.mjs","sha256":"0cc9cb65d37d89811f6b2bb246de3935e7dc45e8fd8733d7f6fc64e4c2b7dd63"},{"file":"runtime/math.mjs","sha256":"22f3b8e601d0d6fd5265c7a3b8a636435abd1d1a5ce91c151b75e4e7c6833f73"},{"file":"runtime/number-radix.mjs","sha256":"e45d815e3418cf4aee4bc525a3fe8e5018952705df0aefe0a08f25042161ba65"},{"file":"runtime/prelude.mjs","sha256":"58863998664aa27738c91aae7dbfcfccaf38ff5ba535f7f0a671f258b1416729"},{"file":"runtime/primitives.mjs","sha256":"879b674c8bb9503bd2b8a028f3c77f56ecff68bd1880520183b7572c23a6f8fa"},{"file":"runtime/unicode-case.mjs","sha256":"e1ef5faf1c155aa2d9f517b5379967f611650bcfa08bdddd2978e7bed63f3b81"},{"file":"runtime/unicode-case-data.mjs","sha256":"2c9e4383e23a945f90b0efdbd86d79bae9717dadfac411d2dd22e7b219e7c784"},{"file":"runtime/array-text.eli","sha256":"4482ec8356a0b4685696408327b861ac84d2b64dd45cad26a484b067b15dfb88"},{"file":"runtime/errors.eli","sha256":"988904485895a0a22fbbe0fc48777fd50eb26d6459491da8ec0dd4b8e1c82b5f"},{"file":"runtime/math.eli","sha256":"c7cf12d8494a35391744b6ea20b0feffb2225d230e614e9298365e73053c7e9b"},{"file":"runtime/number-radix.eli","sha256":"e25433f601371ef7d3490130ef6201e9cbbb9369cbe2a0ace8e122d2f7c27422"},{"file":"runtime/prelude.eli","sha256":"01561a3060bbb0e68febf6b6093f2dd2659fd6d7c75884095c725513630bfa41"},{"file":"runtime/primitives.eli","sha256":"965e55637d00924ebb1fb2e09634872c4c35d7ae0cbbebe072ac02aaa295aa0d"},{"file":"runtime/unicode-case.eli","sha256":"e017192cd66069466b438e4948cb52b78a958a3babae080752c2bfbcdc934c5b"}],"preparedCompiler":{"format":"eliscript-prepared-stage3","fixedPointFileCount":355,"sourceSha256":"b6ccddc658b21c732a7a23cf592fcbcfb85101d9e61f79a6c79844c9666a1bfe","productSha256":"63ea83aba6c794ba59bdfcfd5e9fabcf6675b2a4d70697934392cd85a7478fa5"}},"error":null}
+{
+  "format": "eliscript-worker-value-stream-probe",
+  "verified": true,
+  "withinBudget": true,
+  "dataset": {
+    "kind": "ascii-string-round-trip",
+    "logicalMiB": 256,
+    "logicalBytes": 268435456,
+    "sha256": "8531f9720e3f5ce15fde831a4c677c501b3ef320d4f156c1248299cd9955392d"
+  },
+  "transport": {
+    "encoding": "eliscript-value",
+    "framing": "eliscript-value-chunks",
+    "argumentChunks": 1058,
+    "responseChunks": 1058,
+    "maxChunkBytes": 262144,
+    "maxEventsPerChunk": 512,
+    "maxTextPartUnits": 8192
+  },
+  "memory": {
+    "unit": "KiB",
+    "sampleCount": 1057,
+    "emacs": {
+      "baseline": 69888,
+      "peak": 1628688,
+      "delta": 1558800,
+      "peakMiB": 1590.515625
+    },
+    "worker": {
+      "baseline": 34976,
+      "peak": 693664,
+      "delta": 658688,
+      "peakMiB": 677.40625
+    },
+    "combinedPeak": 2322352,
+    "combinedPeakMiB": 2267.921875,
+    "sumOfProcessPeaks": 2322352
+  },
+  "budgetsMiB": {
+    "emacsPeak": 2048,
+    "workerPeak": 1024,
+    "combinedPeak": 2560
+  },
+  "timingsMs": {
+    "datasetConstruction": 20.151853561401367,
+    "sourceHash": 486.14001274108887,
+    "roundTrip": 202830.23595809937,
+    "resultHash": 543.9820289611816,
+    "worker": {
+      "moduleLoadMs": 8.324916999990819,
+      "moduleCacheHit": false,
+      "moduleDigest": "(1796560988674712834 . 1000000000):917:570203969:16777231",
+      "sourceMapLoaded": true,
+      "sourceMapCount": 1,
+      "executionMs": 102.37829200000851,
+      "serializationMs": 37710.75787500001,
+      "workerMs": 202774.51891699998,
+      "valueStream": {
+        "framing": "eliscript-value-chunks",
+        "argumentChunks": 1058,
+        "responseChunks": 1058,
+        "maxChunkBytes": 262144,
+        "maxEventsPerChunk": 512,
+        "maxTextPartUnits": 8192
+      }
+    },
+    "total": 203906.58617019653
+  },
+  "host": {
+    "systemType": "darwin",
+    "systemConfiguration": "aarch64-apple-darwin27.2.0",
+    "emacsVersion": "32.0.50",
+    "bunVersion": "1.4.5"
+  },
+  "source": {
+    "digest": "724614c3c4b0c1a375ff32465ba7fa35c68e27f8d2f3a163e4c8e7ef16ff8581",
+    "files": [
+      {
+        "file": "runtime/worker.mjs",
+        "sha256": "c30190493aac51fc80ebe962bfd0e1e0176fcc32a7f53d7e8d4e47ef7bfe02a4"
+      },
+      {
+        "file": "runtime/worker-value-stream.mjs",
+        "sha256": "fcf3e80e0e2ce00163cd3e1e1d1c328ac637c4e8d6d1ea7a0aa5cad35367ccc2"
+      },
+      {
+        "file": "tools/worker/eliscript-worker.el",
+        "sha256": "5802675370853260f449bbaf507fdcb2a4f24b8c148187d98c1d8e3b59497fd5"
+      },
+      {
+        "file": "tools/worker/eliscript-value-stream.el",
+        "sha256": "3df0864b1189a3ddf5dc46982796a14249d6164771578eccd733d2ff6af1948d"
+      },
+      {
+        "file": "tools/worker/value-stream-probe.el",
+        "sha256": "d26f3eb1fb717332690c9ac9ceb35580861a1bcdd587334bf505f814ccdd36fc"
+      },
+      {
+        "file": "tests/fixtures/worker-value-stream-probe.mjs",
+        "sha256": "2a931b5526d2d4940e664d4c8f9190965f4514f0d87943c99765a3d3d05dc73f"
+      },
+      {
+        "file": "bootstrap/runtime/memory.eli",
+        "sha256": "d7958851bef439a163edca23a62d04ce0fd661b7d95f17273dab33a754884adc"
+      },
+      {
+        "file": "tools/runtime/unicode-case-runtime.el",
+        "sha256": "56dd3805acc9380df56c8e45c4c1b99858927e955aa4c8e3d48eaac8697b3505"
+      },
+      {
+        "file": "runtime/array-text.mjs",
+        "sha256": "d790f27e748a6a0e91fa39642d8c0c3b2c35fa3d0a83b80fdc48517eb4ea20b5"
+      },
+      {
+        "file": "runtime/errors.mjs",
+        "sha256": "0cc9cb65d37d89811f6b2bb246de3935e7dc45e8fd8733d7f6fc64e4c2b7dd63"
+      },
+      {
+        "file": "runtime/math.mjs",
+        "sha256": "22f3b8e601d0d6fd5265c7a3b8a636435abd1d1a5ce91c151b75e4e7c6833f73"
+      },
+      {
+        "file": "runtime/number-radix.mjs",
+        "sha256": "e45d815e3418cf4aee4bc525a3fe8e5018952705df0aefe0a08f25042161ba65"
+      },
+      {
+        "file": "runtime/prelude.mjs",
+        "sha256": "58863998664aa27738c91aae7dbfcfccaf38ff5ba535f7f0a671f258b1416729"
+      },
+      {
+        "file": "runtime/primitives.mjs",
+        "sha256": "879b674c8bb9503bd2b8a028f3c77f56ecff68bd1880520183b7572c23a6f8fa"
+      },
+      {
+        "file": "runtime/unicode-case.mjs",
+        "sha256": "e1ef5faf1c155aa2d9f517b5379967f611650bcfa08bdddd2978e7bed63f3b81"
+      },
+      {
+        "file": "runtime/unicode-case-data.mjs",
+        "sha256": "2c9e4383e23a945f90b0efdbd86d79bae9717dadfac411d2dd22e7b219e7c784"
+      },
+      {
+        "file": "runtime/array-text.eli",
+        "sha256": "4482ec8356a0b4685696408327b861ac84d2b64dd45cad26a484b067b15dfb88"
+      },
+      {
+        "file": "runtime/errors.eli",
+        "sha256": "988904485895a0a22fbbe0fc48777fd50eb26d6459491da8ec0dd4b8e1c82b5f"
+      },
+      {
+        "file": "runtime/math.eli",
+        "sha256": "c7cf12d8494a35391744b6ea20b0feffb2225d230e614e9298365e73053c7e9b"
+      },
+      {
+        "file": "runtime/number-radix.eli",
+        "sha256": "e25433f601371ef7d3490130ef6201e9cbbb9369cbe2a0ace8e122d2f7c27422"
+      },
+      {
+        "file": "runtime/prelude.eli",
+        "sha256": "01561a3060bbb0e68febf6b6093f2dd2659fd6d7c75884095c725513630bfa41"
+      },
+      {
+        "file": "runtime/primitives.eli",
+        "sha256": "965e55637d00924ebb1fb2e09634872c4c35d7ae0cbbebe072ac02aaa295aa0d"
+      },
+      {
+        "file": "runtime/unicode-case.eli",
+        "sha256": "e017192cd66069466b438e4948cb52b78a958a3babae080752c2bfbcdc934c5b"
+      }
+    ],
+    "preparedCompiler": {
+      "format": "eliscript-prepared-stage3",
+      "fixedPointFileCount": 355,
+      "sourceSha256": "b6ccddc658b21c732a7a23cf592fcbcfb85101d9e61f79a6c79844c9666a1bfe",
+      "productSha256": "63ea83aba6c794ba59bdfcfd5e9fabcf6675b2a4d70697934392cd85a7478fa5"
+    }
+  },
+  "error": null
+}
