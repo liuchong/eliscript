@@ -676,11 +676,8 @@
                  (js-call complete :clear))
                (js-call complete :add value)))
              (resolved (lambda (value borrowed)
-               (if (= borrowed t)
-                 (js-call borrowed-copies :get value)
-                 (if (= (js-call replacements :has value) t)
-                   (js-call replacements :get value)
-                   value))))
+               (let ((copy (js-call (if (= borrowed t) borrowed-copies replacements) :get value)))
+                 (if (and (not (= borrowed t)) (undefined? copy)) value copy))))
              (begin (lambda (value &optional borrowed-arg)
                (let* ((borrowed (if (nullish? borrowed-arg) false (funcall globalThis.Boolean borrowed-arg)))
                       (array (Array/isArray value))
@@ -690,6 +687,7 @@
                  (js-call frames :push
                    (js-object :value value :array array :borrowed borrowed
                      :keys (if (= array t) undefined keys) :index 0 :changes undefined
+                     :pendingValue undefined :pendingKey undefined :pendingBorrowed false
                      :copy (or (= borrowed t)
                                (not (= (js-length own-keys) (if (= array t) (1+ (js-length value)) (js-length keys))))
                                (not (eq (Object/getPrototypeOf value)
@@ -724,13 +722,12 @@
                                 (js-length (get frame :value))
                                 (js-length (get frame :keys)))))
                   (cond
-                    ((not (undefined? (get frame :child)))
-                     (let* ((child (get frame :child))
-                            (key (get child :key))
-                            (value (get child :value))
-                            (borrowed (get child :borrowed))
+                    ((not (undefined? (get frame :pendingValue)))
+                     (let* ((key (get frame :pendingKey))
+                            (value (get frame :pendingValue))
+                            (borrowed (get frame :pendingBorrowed))
                             (result (funcall resolved value borrowed)))
-                       (put frame :child undefined)
+                       (put frame :pendingValue undefined)
                        ;; lower-scalar-program creates fresh function/body/local containers,
                        ;; but function.source and expression.span borrow cached frontend IR.
                        ;; Debug also borrows span and macroOrigins. Replace only those edges
@@ -768,7 +765,11 @@
                            (let ((borrowed (or (= (get frame :borrowed) t)
                                                (= key "source") (= key "span")
                                                (= key "macroOrigins") (= key "hostCapabilities"))))
-                             (put frame :child (js-object :key key :value value :borrowed borrowed))
+                             ;; Each parent has at most one unfinished edge.
+                             ;; Retain it in the traversal frame until the child completes.
+                             (put frame :pendingValue value)
+                             (put frame :pendingKey key)
+                             (put frame :pendingBorrowed borrowed)
                              (unless (or (and (= borrowed t) (= (js-call borrowed-copies :has value) t))
                                          (and (not (= borrowed t))
                                               (or (= (js-call replacements :has value) t)
