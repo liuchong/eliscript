@@ -152,6 +152,20 @@ The latest released version is `0.1.5` (signed tag `v0.1.5` at
 `release.yml` run `46363387967`). Preparing candidate quality does not authorize
 npm publication, a GitHub Release or a signed release tag.
 
+### 0.1.6 validation
+
+The compiler stores source positions directly and preserves source-map
+output. Internal Native corpus builds reuse their owned compiler metadata
+when archiving the runtime ABI. Public compiler product APIs retain their
+independent results. Integer frequency counts use direct indexing for small
+non-negative integer keys while retaining key identity and iteration order.
+The Pages build includes the metadata module required by its Compiler Worker.
+
+The [candidate ledger](bootstrap-0.1.0-plan.md#016-候选验收) records the
+355-file fixed point, original-input comparisons for JavaScript, Managed WASM,
+and Native, and the browser and installed-package checks. Historical binary
+timings and the active byte-based capacity contract are recorded there.
+
 ### 0.1.4 candidate quality checklist
 
 - [x] Benchmark each version using that version's own source build; reject a
