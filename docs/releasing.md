@@ -103,18 +103,34 @@ copies. Failed-job diagnostics expire after one day and are removed after
 their investigation is finished.
 
 The complete corpus for each of the three output targets is loaded by
-`make compiler-release-ci` or `make check-stage3-targets`. The current loader
-produces 797 records with all 1,280 required coverage IDs. Fresh official builds
-of historical commits `745603c6` and `3381ff09` produce the same 797 record IDs;
-the comparison establishes the denominator, not record-content equivalence or
-program success. An older run reported 861, but its complete frozen input and
-source provenance cannot be verified. Keep that historical count unverified;
-do not fabricate records or use it as passing current evidence. Freeze and
-authenticate the complete current input before execution. The workflow's
-explicit `exhaustive` input selects the full gate with its six-hour ceiling.
-Use it only when current measurements fit the selected runner; cancelled and
-deferred records never count as passes. The default platform job does not run
-or claim that exhaustive gate.
+`make compiler-release-ci` or `make check-stage3-targets`. Use the frozen corpus
+and target selections in `stage3-targets.json` for the current denominators.
+The strict post-0.1.5 inventory contains 769 records and 1,308 coverage IDs.
+It schedules 767 records for JavaScript and 734 each for Managed WASM and
+Native, with no resource-deferred records. The inventory establishes the work
+scheduled for each target. Execution and independent comparison establish the
+outcome. Functional scheduling can split an aggregate record, so its record
+count is a separate measurement.
+
+The strict inventory rebuilt from `745603c6` has 797 records and 1,279 coverage
+IDs. Compared with that inventory, the 28-record net reduction comes from
+formatter replay: it still visits every maintained `.eli` file under
+`bootstrap/compiler` and `stdlib`, where the source tree now contains 73 files
+instead of 101, plus one standalone fixture in both inventories. Five standard
+library program records also changed IDs with their source paths. Functional
+wire partitions are represented by their original aggregate records in strict
+mode. Keep the previously reported 861-record inventory as an unverified
+historical observation.
+
+Freeze and authenticate the complete current input before execution. The
+workflow's `exhaustive` input selects the full gate with its six-hour ceiling.
+For a memory-constrained local run, `ELISCRIPT_MATRIX_SERIAL=1` schedules one
+record at a time. Continue an interrupted run with `targets --resume-from`
+and a new output directory. This retains matching checkpoint evidence and
+preserves the same corpus, target selection and per-record budgets.
+Select the exhaustive workflow when measurements fit the runner. Cancelled
+and deferred records never count as passes. The default platform job reports
+its platform acceptance separately.
 
 ## Publication guard
 
@@ -390,7 +406,7 @@ trap 'rm -rf "$consumer_dir"' EXIT
 npm --cache "$consumer_dir/npm-cache" --logs-dir "$consumer_dir/npm-cache/_logs" pack --pack-destination "$consumer_dir"
 mkdir "$consumer_dir/app" && cd "$consumer_dir/app"
 npm --cache "$consumer_dir/npm-cache" --logs-dir "$consumer_dir/npm-cache/_logs" init -y
-npm --cache "$consumer_dir/npm-cache" --logs-dir "$consumer_dir/npm-cache/_logs" install "$consumer_dir"/eliscript-*.tgz
+npm --cache "$consumer_dir/npm-cache" --logs-dir "$consumer_dir/npm-cache/_logs" install "$consumer_dir/eliscript-"*.tgz
 ./node_modules/.bin/eliscript --help
 ```
 
@@ -444,8 +460,8 @@ deployment. To publish:
 3. Push to `master`, or run the Pages workflow manually.
 
 The site is then served from the artifact root, so the entry page is at `/`
-and the playground at `/pages/playground.html`. HTTPS is enforced on the custom
-domain, so the `http` form redirects.
+and the playground uses the `pages/playground.html` route. HTTPS is enforced on
+the custom domain, so the `http` form redirects.
 
 ## Source Obligations
 
