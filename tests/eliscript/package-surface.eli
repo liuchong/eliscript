@@ -21,7 +21,7 @@
            (child (progn
              (when receipt (put environment :BOOTSTRAP_RELEASE_MANIFEST (resolve root receipt)))
              (Bun/spawn arguments
-              (js-object :cwd root :env environment :stdin (Bun/file "/dev/null") :stdout "pipe" :stderr "pipe"))))
+              (js-object :cwd root :env environment :stdin "ignore" :stdout "pipe" :stderr "pipe"))))
            (results (await (Promise/all
              (js-array (get child :exited)
                (js-call (new globalThis.Response (get child :stdout)) :text)
@@ -162,7 +162,7 @@
       (lambda (excluded) (js-call (does-not (get manifest :files)) :toContain excluded)))))
 
   (test "the released package keeps its metadata and manual publication gates" (async ()
-    (js-call (expect (get manifest :version)) :toBe "0.1.5")
+    (js-call (expect (get manifest :version)) :toBe "0.1.6")
     (js-call (expect (get manifest :description)) :toBeString)
     (js-call (expect (get (get manifest :repository) :url)) :toContain "github.com/liuchong/eliscript")
     (js-call (expect (get manifest :license)) :toBe "GPL-3.0-or-later")
