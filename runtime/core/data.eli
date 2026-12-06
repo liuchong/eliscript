@@ -18,6 +18,7 @@
 
   (defun typeof-value (value) (js* "typeof value"))
   (defconst MISSING (funcall globalThis/Symbol "eliscript.data.missing"))
+  (defconst SMALL_INTEGER_BUCKET_MASK 2047)
 
   (defun require-function (value label)
     (unless (= (funcall typeof-value value) "function")
@@ -42,59 +43,86 @@
               (funcall reducer result key value)))
           initial)))
 
-  (defun collect-buckets-with-missing (missing key-function collection create-bucket update-bucket)
-    (require-function key-function "data key function")
-    (let ((bucket-index nil)
-          (primitive-index (new globalThis/Map))
-          (keys (js-array))
-          (buckets (js-array)))
-      (reduce collection
-        (lambda (result value)
-          (let* ((key (funcall key-function value))
-                 ;; SameValueZero agrees with equalValues for primitives.
-                 ;; Objects still use the value protocol and persistent HAMT.
-                 (type (js* "typeof key"))
-                 (primitive (or (eq key nil)
-                   (and (/= type "object") (/= type "function")
-                     (or (/= type "undefined") (eq key undefined))))))
-            (if (eq primitive t)
-                (let ((index (js-call primitive-index :get key)))
-                  (if (undefined? index)
-                      (progn
-                        (js-call primitive-index :set key (js-length keys))
-                        (js-call keys :push key)
-                        (js-call buckets :push (funcall create-bucket value)))
-                      (funcall update-bucket buckets index value)))
-                (let ((index (if (nil? bucket-index)
-                                 missing
-                                 (js-call bucket-index :get key missing))))
-                  (if (eq index missing)
-                      (progn
-                        (when (nil? bucket-index)
-                          (setq bucket-index (transient (or (emptyHashMap) EMPTY_MAP))))
-                        (assocBang bucket-index key (js-length keys))
-                        (js-call keys :push key)
-                        (js-call buckets :push (funcall create-bucket value)))
-                      (funcall update-bucket buckets index value)))))
-          result)
-        nil)
-      (js-object :keys keys :buckets buckets)))
+  (defmacro bucket-reducer
+      (key-function bucket-index primitive-index keys buckets create-bucket update-bucket
+       &optional integer-counts)
+    (let ((ordinary
+            `(let ((primitive (or (eq key nil)
+                               (and (/= type "object") (/= type "function")
+                                 (or (/= type "undefined") (eq key undefined))))))
+               ;; SameValueZero agrees with equalValues for primitives.
+               ;; Objects still use the value protocol and persistent HAMT.
+               (if (eq primitive t)
+                   (let ((index (js-call ,primitive-index :get key)))
+                     (if (undefined? index)
+                         (progn
+                           (js-call ,primitive-index :set key (js-length ,keys))
+                           (js-call ,keys :push key)
+                           (js-call ,buckets :push (funcall ,create-bucket value)))
+                       (funcall ,update-bucket ,buckets index value)))
+                 (let ((index (if (nil? ,bucket-index)
+                                  MISSING
+                                  (js-call ,bucket-index :get key MISSING))))
+                   (if (eq index MISSING)
+                       (progn
+                         (when (nil? ,bucket-index)
+                           (setq ,bucket-index (transient (or (emptyHashMap) EMPTY_MAP))))
+                         (assocBang ,bucket-index key (js-length ,keys))
+                         (js-call ,keys :push key)
+                         (js-call ,buckets :push (funcall ,create-bucket value)))
+                     (funcall ,update-bucket ,buckets index value)))))))
+      `(lambda (result value)
+         (let* ((key (funcall ,key-function value))
+                (type (js* "typeof key")))
+           ,(if (nil? integer-counts) ordinary
+              `(if (and (eq type "number")
+                        (eq (bit-and key SMALL_INTEGER_BUCKET_MASK) key))
+                   ;; The typed tally retains Number addition semantics and
+                   ;; records the first representative, including negative zero.
+                   (progn
+                     (when (nil? ,integer-counts)
+                       (setq ,integer-counts (new globalThis/Float64Array (1+ SMALL_INTEGER_BUCKET_MASK))))
+                     (let ((prior (get ,integer-counts key)))
+                       (when (eq prior 0)
+                         (js-call ,keys :push key)
+                         (js-call ,buckets :push MISSING))
+                       (put ,integer-counts key (1+ prior))))
+                 ,ordinary)))
+         result)))
 
-  (defun collect-buckets (key-function collection create-bucket update-bucket)
-    (collect-buckets-with-missing MISSING key-function collection create-bucket update-bucket))
+  (defun collect-buckets (key-function collection create-bucket update-bucket &optional count-integers)
+    (require-function key-function "data key function")
+    (let* ((bucket-index nil)
+           (primitive-index (new globalThis/Map))
+           (integer-counts nil)
+           (keys (js-array))
+           (buckets (js-array))
+           (reducer (if count-integers
+                        (bucket-reducer key-function bucket-index primitive-index keys buckets
+                          create-bucket update-bucket integer-counts)
+                      (bucket-reducer key-function bucket-index primitive-index keys buckets
+                        create-bucket update-bucket))))
+      (reduce collection reducer nil)
+      (when integer-counts
+        (let ((index 0))
+          (while (< index (js-length buckets))
+            (when (eq (aref buckets index) MISSING)
+              (put buckets index (get integer-counts (aref keys index))))
+            (setq index (1+ index)))))
+      (js-object :keys keys :buckets buckets)))
 
   (defun persistent-map-from-buckets (keys buckets finish-bucket)
     (let ((total (js-length keys)))
       (if (= total 0)
           EMPTY_MAP
-          (let ((result (transient (if (> total 8) (or (emptyHashMap) EMPTY_MAP) EMPTY_MAP)))
-                (index 0))
-            (while (< index total)
-              (let ((bucket (aref buckets index)))
-                (assocBang result (aref keys index)
-                  (if (nil? finish-bucket) bucket (funcall finish-bucket bucket))))
-              (setq index (1+ index)))
-            (persistentBang result)))))
+        (let ((result (transient (if (> total 8) (or (emptyHashMap) EMPTY_MAP) EMPTY_MAP)))
+              (index 0))
+          (while (< index total)
+            (let ((bucket (aref buckets index)))
+              (assocBang result (aref keys index)
+                (if (nil? finish-bucket) bucket (funcall finish-bucket bucket))))
+            (setq index (1+ index)))
+          (persistentBang result)))))
 
   (defun indexBy (keyFunction collection)
     (require-function keyFunction "indexBy key function")
@@ -124,7 +152,8 @@
                        collection
                        (lambda () 1)
                        (lambda (counts index _value)
-                         (put counts index (1+ (aref counts index)))))))
+                         (put counts index (1+ (aref counts index))))
+                       t)))
       (persistent-map-from-buckets
         (get collected :keys)
         (get collected :buckets)
