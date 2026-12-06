@@ -19,27 +19,16 @@
   (defconst syntax-keyword-kind "keyword")
   (defconst syntax-list-kind "list")
   (defconst syntax-vector-kind "vector")
-  ;; Positions are primitive values. A bounded pool reuses common line and
-  ;; column numbers without retaining source objects or growing across edits.
-  (defconst syntax-small-positions (new globalThis.Map))
-  (defun syntax-position (value)
-    (if (and (Number/isSafeInteger value) (>= value 0) (<= value 1024)
-             (not (Object/is value -0)))
-        (if (js-call syntax-small-positions :has value)
-            (js-call syntax-small-positions :get value)
-          (progn (js-call syntax-small-positions :set value value) value))
-      value))
-
   (defun make-span
       (filename start end line column end-line end-column)
     (js-object
       (progn syntax-filename-key) filename
-      (progn syntax-start-key) (syntax-position start)
-      (progn syntax-end-key) (syntax-position end)
-      (progn syntax-line-key) (syntax-position line)
-      (progn syntax-column-key) (syntax-position column)
-      (progn syntax-end-line-key) (syntax-position end-line)
-      (progn syntax-end-column-key) (syntax-position end-column)))
+      (progn syntax-start-key) start
+      (progn syntax-end-key) end
+      (progn syntax-line-key) line
+      (progn syntax-column-key) column
+      (progn syntax-end-line-key) end-line
+      (progn syntax-end-column-key) end-column))
 
   (defun literal-node (value span)
     (js-object (progn syntax-kind-key) syntax-literal-kind (progn syntax-value-key) value (progn syntax-span-key) span))
