@@ -348,6 +348,12 @@ dimensions and handles all four boundary conditions automatically:
 4. **Emacs Lisp only considers the current latest version**: `emacsLisp` always
    executes against the current host Emacs (`mode: "current-latest-only"`).
 
+Each JavaScript workload interleaves its three isolated worker trials across
+the applicable versions. The starting version rotates across trials and
+workloads. Each version retains its own samples in acquisition order and the
+calibration recorded for its median sample. The release gate uses the same
+workloads and thresholds.
+
 ### Latest `v0.1.1` Four-Dimension Snapshot (`macOS arm64`, `Bun 1.4.0`, `Emacs 31.1`)
 
 | Workload | 1. Emacs Lisp (`31.1`, current latest) | 2. Previous Major (`N/A`) | 3. Previous Minor (`v0.1.0`) | 4. Latest (`v0.1.1`) | Latest vs Emacs Lisp | Latest vs Previous Major | Latest vs Previous Minor |

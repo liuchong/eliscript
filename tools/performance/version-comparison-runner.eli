@@ -3,6 +3,7 @@
   (import "node:perf_hooks" performance)
   (import "node:process" :default process)
   (import "node:child_process" spawnSync)
+  (import "node:path" dirname resolve)
   (import "node:url" fileURLToPath pathToFileURL)
   (import "node:assert/strict" :default assert)
   (defconst load (js* "(specifier) => import(specifier)"))
@@ -23,11 +24,10 @@
         (throw (new globalThis.TypeError (str "invalid benchmark minimum for " id)))))))
   (defconst maximumIterations 16777216)
   (defun or-null (value fallback) (if (nullish? value) fallback value))
-  ;; One workload normally finishes well under 2s; a 10s ceiling keeps a
-  ;; runaway worker bounded while all nine (90s worst case) stay inside the
-  ;; caller's 120s capture timeout. SIGKILL is required because a tight
-  ;; JavaScript loop cannot be relied on to honour SIGTERM.
+  ;; SIGKILL bounds a worker even when a tight JavaScript loop cannot honour
+  ;; SIGTERM. The caller separately bounds the whole comparison.
   (defconst workerTimeout 10000)
+  (defconst versionTimeout 120000)
   (defconst workerKillSignal "SIGKILL")
   (defun workload-ids () (Object/keys minimumIterations))
 
@@ -121,11 +121,12 @@
     (new globalThis.Error
       (str "benchmark worker failed for " id
         (if (> (js-length detail) 0) (str ": " detail) ""))))
-  (defun run-single-worker (workloadPath id)
+  (defun run-single-worker (workloadPath id timeout)
     (let* ((self (fileURLToPath module-url))
+           (input (resolve workloadPath))
            (child (spawnSync (get process :execPath)
-                    (js-array self "--single" workloadPath id)
-                    (js-object :encoding "utf8" :timeout workerTimeout
+                    (js-array self "--single" input id)
+                    (js-object :cwd (dirname input) :encoding "utf8" :timeout timeout
                       :killSignal workerKillSignal
                       :maxBuffer (* 4 1024 1024))))
            (failure (get child :error))
@@ -152,34 +153,65 @@
         (let ((measurement (bench (get minimumIterations id) workload)))
           (Object/assign (js-object :id id) measurement)))))
 
-  (defasync collect-isolated-measurements (workloadPath)
-    (let ((metrics (js-object)) (samples (js-object)) (calibrations (js-object))
-          (failures (js-array)) (ids (workload-ids)) (index 0))
+  (defun retain-workload-samples (target id workers)
+    (let* ((ordered (js-call (js-call workers :slice) :sort
+                      (lambda (left right) (- (get left :medianMs) (get right :medianMs)))))
+           (median (aref ordered 1))
+           (measurement (get target :measurement)))
+      (put (get measurement :metricsMs) id (get median :medianMs))
+      (put (get measurement :samplesMs) id
+        (js-call workers :map (lambda (worker) (get worker :medianMs))))
+      (put (get measurement :calibration) id (get median :calibration))))
+
+  (defun collect-isolated-measurements (paths &optional run-worker)
+    (let* ((targets (js-call paths :map (lambda (workload-path)
+                      (js-object :path workload-path :failures (js-array) :elapsed 0
+                        :measurement (js-object :metricsMs (js-object) :samplesMs (js-object)
+                                                 :calibration (js-object))))))
+           (worker (or run-worker run-single-worker))
+           (count (js-length targets)) (ids (workload-ids)) (index 0))
+      (when (= count 0)
+        (throw (new globalThis.TypeError "benchmark requires at least one workload input")))
       (while (< index (js-length ids))
-        (let ((id (aref ids index)))
-          (try
-            (let ((workers (js-array)) (trial 0))
-              (while (< trial 3)
-                (js-call workers :push (funcall run-single-worker workloadPath id))
-                (setq trial (1+ trial)))
-              (let* ((ordered (js-call (js-call workers :slice) :sort
-                                (lambda (left right)
-                                  (- (get left :medianMs) (get right :medianMs)))))
-                     (medianWorker (aref ordered 1)))
-                (put metrics id (get medianWorker :medianMs))
-                (put samples id (js-call workers :map (lambda (worker) (get worker :medianMs))))
-                (put calibrations id (get medianWorker :calibration))))
-            (catch error
-              (js-call failures :push (js-object :id id :error error)))))
+        (let ((id (aref ids index))
+              (samples (js-call paths :map (lambda (_path) (js-array))))
+              (trial 0))
+          ;; Run each workload's three trials in fresh processes. Rotate the
+          ;; starting version on each trial and workload to balance drift.
+          (while (< trial 3)
+            (let ((offset 0))
+              (while (< offset count)
+                (let* ((slot (% (+ index trial offset) count))
+                       (workers (aref samples slot))
+                       (target (aref targets slot)))
+                  (unless (nullish? workers)
+                    (let ((started (js-call performance :now)))
+                      (try
+                        (let ((remaining (Math/floor (- versionTimeout (get target :elapsed)))))
+                          (when (<= remaining 0)
+                            (throw (worker-failure id "version measurement timed out")))
+                          (js-call workers :push
+                            (funcall worker (get target :path) id (Math/min workerTimeout remaining))))
+                        (catch error
+                          (js-call (get target :failures) :push (js-object :id id :error error))
+                          (put samples slot nil))
+                        (finally (put target :elapsed
+                          (+ (get target :elapsed) (- (js-call performance :now) started))))))))
+                (setq offset (1+ offset))))
+            (setq trial (1+ trial)))
+          (js-call samples :forEach (lambda (workers slot)
+            (unless (nullish? workers)
+              (retain-workload-samples (aref targets slot) id workers)))))
         (setq index (1+ index)))
-      (when (> (js-length failures) 0)
-        (let ((error (new globalThis.AggregateError
-                       (js-call failures :map (lambda (failure) (get failure :error)))
-                       (str "benchmark workers failed: "
-                         (js-call (js-call failures :map (lambda (failure) (get failure :id))) :join ", ")))))
-          (put error :failures failures)
-          (throw error)))
-      (js-object :metricsMs metrics :samplesMs samples :calibration calibrations)))
+      targets))
+
+  (defun worker-group-error (failures)
+    (let ((error (new globalThis.AggregateError
+                   (js-call failures :map (lambda (failure) (get failure :error)))
+                   (str "benchmark workers failed: "
+                     (js-call (js-call failures :map (lambda (failure) (get failure :id))) :join ", ")))))
+      (put error :failures failures)
+      error))
 
   (defasync runVectorSliceDiagnostics (workloadPath)
     (let* ((module (await (load (get (pathToFileURL workloadPath) :href))))
@@ -200,28 +232,39 @@
         (js-call (get process :stdout) :write (str (JSON/stringify result) "\n")) result)))
 
   (defasync runVersionComparisonWorkloads (&optional workloadPath)
-    (let* ((specifier (if (nullish? workloadPath)
-                        (get (new globalThis.URL "./version-comparison-workloads.mjs" (js* "import.meta.url")) :href)
-                        (get (pathToFileURL workloadPath) :href)))
-           (target (if (nullish? workloadPath)
+    (let* ((target (if (nullish? workloadPath)
                      (fileURLToPath default-workload-url)
                      workloadPath))
-           (result (await (collect-isolated-measurements target))))
-      (js-call (get process :stdout) :write (str (JSON/stringify result) "\n"))
-      result))
+           (result (aref (collect-isolated-measurements (js-array target)) 0))
+           (failures (get result :failures))
+           (measurement (get result :measurement)))
+      (when (> (js-length failures) 0)
+        (throw (worker-group-error failures)))
+      (js-call (get process :stdout) :write (str (JSON/stringify measurement) "\n"))
+      measurement))
+
+  (defun write-interleaved-measurements (paths)
+    (let ((results (js-call (collect-isolated-measurements paths) :map (lambda (result)
+                      (let ((failures (get result :failures)))
+                        (if (= (js-length failures) 0)
+                          (js-object :measurement (get result :measurement))
+                          (js-object :failures (js-call failures :map (lambda (failure)
+                            (js-object :id (get failure :id)
+                                       :message (get (get failure :error) :message)))))))))))
+      (js-call (get process :stdout) :write (str (JSON/stringify results) "\n"))))
 
   (defasync runSingleWorkloadToStdout (workloadPath id)
     (let ((measurement (await (run-single-workload workloadPath id))))
       (js-call (get process :stdout) :write (str (JSON/stringify measurement) "\n")) measurement))
 
   (defasync runnerMain ()
-    (let ((mode (aref (get process :argv) 2)))
-      (if (= mode "--vector-diagnostics")
-        (await (runVectorSliceDiagnostics (aref (get process :argv) 3)))
-        (if (= mode "--single")
-          (await (runSingleWorkloadToStdout (aref (get process :argv) 3) (aref (get process :argv) 4)))
-          (await (runVersionComparisonWorkloads (aref (get process :argv) 2)))))))
+    (let* ((args (get process :argv)) (mode (aref args 2)))
+      (cond
+        ((= mode "--vector-diagnostics") (await (runVectorSliceDiagnostics (aref args 3))))
+        ((= mode "--single") (await (runSingleWorkloadToStdout (aref args 3) (aref args 4))))
+        ((= mode "--interleaved") (write-interleaved-measurements (js-call args :slice 3)))
+        (t (await (runVersionComparisonWorkloads mode))))))
 
   (defun self-path () (fileURLToPath module-url))
   (when (= (aref (get process :argv) 1) (self-path)) (runnerMain))
-  (export runVersionComparisonWorkloads runVectorSliceDiagnostics run-single-workload))
+  (export runVersionComparisonWorkloads runVectorSliceDiagnostics run-single-workload collect-isolated-measurements))

@@ -288,9 +288,8 @@
       (progn (await (stat targetPath)) t)
       (catch error false)))
 
-  (defasync measureEliscriptDirectory (targetRoot &optional rawCompilerRoot vectorDiagnostics)
-    (let* ((compilerRoot (nullish rawCompilerRoot projectDirectory))
-           (literalsMjs (js-call path :join targetRoot "runtime/literals.mjs"))
+  (defasync with-eliscript-workload (targetRoot compilerRoot use-workload)
+    (let* ((literalsMjs (js-call path :join targetRoot "runtime/literals.mjs"))
            (targetCompilerPath (js-call path :join targetRoot "dist/bootstrap/compiler.mjs"))
            (prepared undefined)
            (current-source-root
@@ -339,7 +338,6 @@
                    (zipperMjsPath (js-call path :join stdlibCoreDir "zipper.mjs"))
                    (seqMjsPath (js-call path :join stdlibCoreDir "seq.mjs"))
                    (runnerPath (js-call path :join tempDir "workloads.mjs"))
-                   (timingPath (js-call path :join compilerRoot "tools/performance/version-comparison-runner.mjs"))
                    (runnerSource (await (readFile (js-call path :join compilerRoot "tools/performance/version-comparison-workloads.eli") "utf8")))
                    (relocatedRunner (js-call (js-call runnerSource :replaceAll
                      "(import \"../../runtime/" "(import \"./runtime/") :replaceAll
@@ -361,24 +359,35 @@
               (await (writeFile zipperMjsPath compiledZipper))
               (await (writeFile seqMjsPath compiledSeq))
               (await (writeFile runnerPath runnerScript))
-              (let* ((command (if (eq vectorDiagnostics t)
-                               (js-array (get process :execPath) timingPath "--vector-diagnostics" runnerPath)
-                               (js-array (get process :execPath) timingPath runnerPath)))
-                     (result (await (capture command (js-object :cwd tempDir)))))
-                (let ((measurement (JSON/parse (js-call (get result :stdout) :trim))))
-                  (unless (undefined? prepared)
-                    (put measurement :preparedCompiler (get prepared :reportIdentity))
-                    (unless (isDeepStrictEqual (get measurement :preparedCompiler)
-                              (get (await (requirePreparedStage3)) :reportIdentity))
-                      (throw (new globalThis.Error "prepared latest compiler changed during measurement"))))
-                  measurement)))
+              (await (funcall use-workload (js-object :path runnerPath :directory tempDir
+                :preparedCompiler (unless (undefined? prepared) (get prepared :reportIdentity))))))
             (finally
               (await (rm tempDir (js-object :recursive t :force t)))))))))
 
-  (defasync defaultMeasureEliscriptTarget (target &optional rawRoot vectorDiagnostics)
-    (let ((targetRoot (nullish rawRoot projectDirectory)))
-      (if (or (= (get target :id) "latest") (not (get target :tag)))
-        (await (measureEliscriptDirectory targetRoot targetRoot vectorDiagnostics))
+  (defasync authenticate-version-measurement (workload measurement)
+    (let ((identity (get workload :preparedCompiler)))
+      (when identity
+        (unless (isDeepStrictEqual identity (get (await (requirePreparedStage3)) :reportIdentity))
+          (throw (new globalThis.Error "prepared latest compiler changed during measurement")))
+        (put measurement :preparedCompiler identity))
+      measurement))
+
+  (defasync measureEliscriptDirectory (targetRoot &optional rawCompilerRoot vectorDiagnostics)
+    (let* ((compilerRoot (nullish rawCompilerRoot projectDirectory))
+           (timingPath (js-call path :join compilerRoot "tools/performance/version-comparison-runner.mjs")))
+      (await (with-eliscript-workload targetRoot compilerRoot
+        (async (workload)
+          (let* ((workloadPath (get workload :path))
+                 (command (if (eq vectorDiagnostics t)
+                            (js-array (get process :execPath) timingPath "--vector-diagnostics" workloadPath)
+                            (js-array (get process :execPath) timingPath workloadPath)))
+                 (result (await (capture command (js-object :cwd (get workload :directory)))))
+                 (measurement (JSON/parse (js-call (get result :stdout) :trim))))
+            (await (authenticate-version-measurement workload measurement))))))))
+
+  (defasync with-version-checkout (target targetRoot use-checkout)
+    (if (or (= (get target :id) "latest") (not (get target :tag)))
+        (await (funcall use-checkout targetRoot))
         (let* ((worktreeRoot (js-call path :join targetRoot "_worktree" "version-comparison"))
                (_ (await (mkdir worktreeRoot (js-object :recursive t))))
                (worktreeDir (await (mkdtemp (js-call path :join worktreeRoot (str "eliscript-wt-" (get target :version) "-"))))))
@@ -387,13 +396,91 @@
               (await (rm worktreeDir (js-object :recursive t :force t)))
               (await (capture (js-array "git" "worktree" "add" "--detach" worktreeDir (get target :tag))
                        (js-object :cwd targetRoot)))
-              (await (measureEliscriptDirectory worktreeDir targetRoot vectorDiagnostics)))
+              (await (funcall use-checkout worktreeDir)))
             (finally
               (try
                 (await (capture (js-array "git" "worktree" "remove" "--force" worktreeDir)
                          (js-object :cwd targetRoot)))
                 (catch error
-                  (await (rm worktreeDir (js-object :recursive t :force t)))))))))))
+                  (await (rm worktreeDir (js-object :recursive t :force t))))))))))
+
+  (defasync defaultMeasureEliscriptTarget (target &optional rawRoot vectorDiagnostics)
+    (let ((targetRoot (nullish rawRoot projectDirectory)))
+      (await (with-version-checkout target targetRoot (async (checkout)
+        (await (measureEliscriptDirectory checkout targetRoot vectorDiagnostics)))))))
+
+  (defasync measure-interleaved-workloads (root workloads outcomes)
+    (when (> (js-length workloads) 0)
+      (let* ((paths (js-call workloads :map (lambda (workload) (get workload :path))))
+             (command (js-call (js-array (get process :execPath)
+                                (js-call path :join root "tools/performance/version-comparison-runner.mjs")
+                                "--interleaved") :concat paths))
+             (records undefined))
+        (try
+          ;; The runner retains the existing two-minute budget per version.
+          ;; Allow the parent time to marshal all results.
+          (let ((result (await (capture command
+                          (js-object :timeout (+ (* (js-length paths) 120000) 30000))))))
+            (setq records (JSON/parse (js-call (get result :stdout) :trim)))
+            (unless (and (Array/isArray records) (= (js-length records) (js-length workloads)))
+              (throw (new globalThis.TypeError "interleaved measurements do not match benchmark inputs"))))
+          (catch error
+            (setq records undefined)
+            (js-call workloads :forEach (lambda (workload)
+              (put outcomes (get workload :id) (js-object :error error))))))
+        (unless (undefined? records)
+          (let ((index 0))
+            (while (< index (js-length workloads))
+              (let* ((workload (aref workloads index))
+                     (id (get workload :id))
+                     (record (aref records index)))
+                (try
+                  (when (get record :failures)
+                    (throw (new globalThis.Error
+                      (str "benchmark workers failed: "
+                        (js-call (js-call (get record :failures) :map
+                          (lambda (failure) (get failure :message))) :join "\n")))))
+                  (let ((measurement (await (authenticate-version-measurement workload (get record :measurement)))))
+                    (put outcomes id (js-object :measurement measurement)))
+                  (catch error (put outcomes id (js-object :error error)))))
+              (setq index (1+ index))))))))
+
+  (defasync with-version-workloads (targets index root workloads outcomes)
+    (if (= index (js-length targets))
+        (await (measure-interleaved-workloads root workloads outcomes))
+      (let* ((target (aref targets index))
+             (id (get target :id))
+             (opened false))
+        (try
+          (await (with-version-checkout target root (async (checkout)
+            (await (with-eliscript-workload checkout root (async (workload)
+              (setq opened t)
+              (put workload :id id)
+              (js-call workloads :push workload)
+              (try (await (with-version-workloads targets (1+ index) root workloads outcomes))
+                (finally (js-call workloads :pop)))))))))
+          (catch error
+            (put outcomes id (js-object :error error))
+            ;; A failed checkout or build must not suppress other versions.
+            (unless opened
+              (await (with-version-workloads targets (1+ index) root workloads outcomes))))))))
+
+  (defasync default-version-measurer (matrix root)
+    (let* ((targets (js-call
+                      (js-array (get matrix :previousMinor) (get matrix :previousMajor)
+                                (get matrix :performanceAnchor) (get matrix :latest))
+                      :filter (lambda (target)
+                        (let ((id (get target :id)))
+                          (and (= (get target :status) "active")
+                               (or (= id "latest") (= id "previousMinor")
+                                   (and (not (get target :sameAsPreviousMinor))
+                                        (not (get target :sameAsPreviousMajor)))))))))
+           (outcomes (js-object)))
+      (await (with-version-workloads targets 0 root (js-array) outcomes))
+      (lambda (target)
+        (let ((outcome (get outcomes (get target :id))))
+          (when (get outcome :error) (throw (get outcome :error)))
+          (get outcome :measurement)))))
 
   (defun roundTwoDecimals (value)
     (if (and (not (eq value nil)) (not (eq value undefined)) (Number/isFinite value))
@@ -723,9 +810,7 @@
                        :anchorTag anchorTag
                        :emacsVersion emacsVersion)))
            (measureEmacs (nullish (get options :measureEmacsLisp) defaultMeasureEmacsLisp))
-           (measureTarget
-             (nullish (get options :measureEliscriptTarget)
-               (lambda (target) (defaultMeasureEliscriptTarget target targetRoot))))
+           (measureTarget (get options :measureEliscriptTarget))
            (results (js-object)) (failures (js-array)))
       (when (and (not hasReleasedOverride)
                  (> (compareSemver (parseSemver currentVersion) (parseSemver anchorTag)) 0)
@@ -733,6 +818,8 @@
         (throw (new globalThis.Error (str "pinned performance anchor tag " anchorTag " is missing from git tags"))))
       (put results :emacsLisp
         (await (measure-comparison-dimension (get matrix :emacsLisp) measureEmacs failures)))
+      (when (nullish? measureTarget)
+        (setq measureTarget (await (default-version-measurer matrix targetRoot))))
       (if (= (get (get matrix :previousMinor) :status) "active")
         (put results :previousMinor
           (await (measure-comparison-dimension (get matrix :previousMinor) measureTarget failures)))
