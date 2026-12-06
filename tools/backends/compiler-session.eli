@@ -1,5 +1,6 @@
 (module tools.backends.compiler-session
   (import "./managed-runtime.mjs" instantiateManagedRuntime)
+  (import "./compiler-metadata.mjs" compilerArchiveRequestToken rememberOwnedCompilerArchiveMetadata)
 
   (defconst names
     (Object/freeze
@@ -19,6 +20,7 @@
   (defconst ownedCompilerBuildRequests (new globalThis.WeakMap))
   (defconst ownedCompilerBuildProducts (new globalThis.WeakSet))
   (defconst compilerBuildConsumptionRequests (new globalThis.WeakMap))
+  (defconst verifiedCompilerArchiveSessions (new globalThis.WeakSet))
 
   (defun session-default (value fallback)
     (if (undefined? value) fallback value))
@@ -77,7 +79,9 @@
     (let ((options (aref rest-args 0))
           (owned (js-call ownedCompilerBuildRequests :get session)))
       (if owned
-        (funcall owned request options)
+        (funcall owned request options
+          (and (eq (aref rest-args 1) compilerArchiveRequestToken)
+               (js-call verifiedCompilerArchiveSessions :has session)))
         (js-call session :request request options))))
 
   ;; A driver's private handoff can retain canonical subtrees. Its public wire
@@ -102,6 +106,7 @@
       (unless (and owned (funcall is-verified session))
         (throw (new globalThis.TypeError "exclusive compiler consumption requires a verified JavaScript artifact session")))
       (js-call compilerBuildConsumptionRequests :set session owned)
+      (js-call verifiedCompilerArchiveSessions :add session)
       session))
 
   ;; The authenticated artifact adapter injects runtime assets in its public
@@ -115,8 +120,10 @@
             (let ((options (aref rest-args 0))
                   (record (if (= (value-type request) "string") (JSON/parse request) request)))
               (if (and (not (nullish? record)) (= (get record :operation) "project"))
-                (funcall owned request options)
-                (js-call adapter :request request options)))))))
+                (funcall owned request options (aref rest-args 1))
+                (js-call adapter :request request options)))))
+        (when (js-call verifiedCompilerArchiveSessions :has session)
+          (js-call verifiedCompilerArchiveSessions :add adapter))))
     (let ((consume (js-call compilerBuildConsumptionRequests :get session)))
       (when consume
         (js-call compilerBuildConsumptionRequests :set adapter
@@ -1139,6 +1146,7 @@
              (lambda (request &rest rest-args)
                (let* ((req-options-arg (aref rest-args 0))
                       (allow-owned-arg (aref rest-args 1))
+                      (archive-only (eq (aref rest-args 2) t))
                       (req-options (if (undefined? req-options-arg) (js-object) req-options-arg))
                       (signal (get req-options :signal))
                       (response-mode (get req-options :responseMode))
@@ -1221,19 +1229,21 @@
                                                (Array/isArray (get product :descriptor))
                                                (undefined? (get product :bytes)))
                                        (throw (new globalThis.TypeError (+ "compiler returned an invalid owned " target " project"))))
-                                     ;; The small lowering descriptor retains the exact public JSON
-                                     ;; data contract. The fresh binary and complete debug graph have
-                                     ;; a single build owner and require no second serialized graph.
-                                     ;; The descriptor remains a small, independent public snapshot.
-                                     ;; Native typed data is also public artifact metadata: use the
-                                     ;; exact wire normalization, retaining canonical DAG nodes.
-                                     (setq result (session-copy-properties (js-object) product))
-                                     (put result :descriptor (JSON/parse (encodeCompilerIR (get product :descriptor))))
-                                     (let ((normalize (ownedCompilerDataNormalizer)))
-                                       (when (= target "native")
-                                         (put result :typed (funcall normalize (get product :typed))))
-                                       (when (not (undefined? (get product :debug)))
-                                         (put result :debug (funcall normalize (get product :debug)))))
+                                     ;; Public products expose detached metadata. A verified archive
+                                     ;; request only streams its sidecars and never exposes the
+                                     ;; producer's typed/debug objects to its consumer.
+                                     (let ((archive (and archive-only (= target "native"))))
+                                       (setq result (session-copy-properties (js-object) product
+                                         (when archive (js-array "typed" "debug"))))
+                                       (put result :descriptor (JSON/parse (encodeCompilerIR (get product :descriptor))))
+                                       (if archive
+                                         (rememberOwnedCompilerArchiveMetadata result
+                                           (js-object :typed (get product :typed) :debug (get product :debug)))
+                                         (let ((normalize (ownedCompilerDataNormalizer)))
+                                           (when (= target "native")
+                                             (put result :typed (funcall normalize (get product :typed))))
+                                           (when (not (undefined? (get product :debug)))
+                                             (put result :debug (funcall normalize (get product :debug)))))))
                                      (js-call ownedCompilerBuildProducts :add result)
                                      (setq owned t))))))))
                        (when (and (not owned) (not (undefined? response-mode)))
@@ -1310,7 +1320,7 @@
       (when (= host "javascript")
         (js-call ownedCompilerBuildRequests :set session
           (lambda (request &rest rest-args)
-            (funcall request-data request (aref rest-args 0) t))))
+            (funcall request-data request (aref rest-args 0) t (aref rest-args 1)))))
       (js-call compilerBuildConsumptionRequests :set session
         (lambda (request &rest rest-args)
           (funcall request-data request (aref rest-args 0) false)))

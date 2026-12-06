@@ -1,4 +1,15 @@
 (module tools.backends.compiler-metadata
+  (defconst compilerArchiveRequestToken (funcall globalThis.Symbol "compiler archive request"))
+  (defconst ownedCompilerArchiveMetadata (new globalThis.WeakMap))
+
+  (defun rememberOwnedCompilerArchiveMetadata (product metadata)
+    (js-call ownedCompilerArchiveMetadata :set product metadata))
+
+  (defun takeOwnedCompilerArchiveMetadata (product)
+    (let ((metadata (js-call ownedCompilerArchiveMetadata :get product)))
+      (unless (undefined? metadata) (js-call ownedCompilerArchiveMetadata :delete product))
+      metadata))
+
   (defun open (path mode)
     (js-call (js-call globalThis.process :getBuiltinModule "node:fs/promises") :open path mode))
 
@@ -291,4 +302,5 @@
       (parse-metadata-bytes-fast bytes)
       (decode-metadata-bytes-streaming bytes)))
 
-  (export createCompilerMetadataDecoder readCompilerMetadata decodeCompilerMetadataBytes))
+  (export createCompilerMetadataDecoder readCompilerMetadata decodeCompilerMetadataBytes
+    compilerArchiveRequestToken rememberOwnedCompilerArchiveMetadata takeOwnedCompilerArchiveMetadata))

@@ -43,10 +43,10 @@
       (await (writeCompilerMetadata temporary value (js-object :flag "wx")))
       (await (rename temporary path))))
 
-  (defasync saveOwnedCompilerMetadata (path value)
+  (defasync saveOwnedCompilerMetadata (path value &optional ir)
     (let ((temporary (str path "." (randomUUID) ".tmp")) (published false) (failed false))
       (try
-        (let ((digest (await (writeOwnedCompilerMetadata temporary value))))
+        (let ((digest (await (writeOwnedCompilerMetadata temporary value ir))))
           (await (rename temporary path))
           (setq published t)
           digest)

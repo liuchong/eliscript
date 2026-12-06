@@ -7,7 +7,7 @@
   (import "node:module" createRequire)
   (import "./build.mjs" buildBackends root loadLiteralSources)
   (import "./compiler-session.mjs"
-    encodeCompilerIR encodeCompilerSourceAsset forEachCompilerMetadataChunk
+    encodeCompilerIR encodeCompilerSourceAsset forEachCompilerMetadataChunk forEachCompilerIRChunk
     requestCompilerBuildConsumption)
   (import "./managed-module-graph.mjs" createManagedProjectFacades)
 
@@ -312,7 +312,7 @@
           (finally (try (await (js-call file :close))
             (catch error (unless failed (throw error)))))))))
 
-  (defasync write-owned-compiler-metadata (path value &optional hash exclusive)
+  (defasync write-owned-compiler-metadata (path value &optional hash exclusive ir)
     (let ((file (await (open path (if exclusive "wx" "w")))) (failed false) (hashing t))
       (try
         (let* ((encoder (new globalThis.TextEncoder)) (bytes (new globalThis.Uint8Array 65536))
@@ -329,7 +329,7 @@
                              (throw (new globalThis.Error "compiler metadata write did not advance")))
                            (setq offset (+ offset count))))
                        (setq start (+ start (get result :read)))))))))
-          (forEachCompilerMetadataChunk value consume)
+          (if ir (forEachCompilerIRChunk value consume) (forEachCompilerMetadataChunk value consume))
           (setq hashing false)
           (funcall consume "\n")
           undefined)
@@ -339,9 +339,9 @@
 
   ;; The caller owns an already detached graph. Keep the public writer's
   ;; synchronous caller snapshot contract separate from this archive path.
-  (defasync writeOwnedCompilerMetadata (path value)
+  (defasync writeOwnedCompilerMetadata (path value &optional ir)
     (let ((hash (createHash "sha256")))
-      (await (write-owned-compiler-metadata path value hash t))
+      (await (write-owned-compiler-metadata path value hash t ir))
       (js-call hash :digest "hex")))
 
   (defun independentCompilerProductIdentity (input)
