@@ -423,7 +423,8 @@
                 (if (= kind 5)
                   (let ((text (get entry :text)) (position 0))
                     (managed-ro-write32 bytes (+ offset 12) 1)
-                    (managed-ro-write32 bytes (+ offset 16) 1)
+                    ;; The next word already contains the valid hash.
+                    (managed-ro-write32 bytes (+ offset 16) 3)
                     (managed-ro-write32 bytes (+ offset 20) (managed-string-hash text))
                     (while (< position length)
                       (managed-ro-write16 bytes (+ offset 32 (* position 2)) (js-call text :charCodeAt position))
