@@ -466,9 +466,11 @@
          (let ((type (host-typeof value)))
            (or (= type "object") (= type "function")))))
 
-  (defun registerManagedSourceIdentityOwner (runtime owner)
+  (defun registerManagedSourceIdentityOwner (runtime owner &optional table)
     (when (and (host-object-key? runtime) (host-object-key? owner))
-      (js-call source-identity-owners :set runtime owner))
+      (js-call source-identity-owners :set runtime owner)
+      (when (host-object-key? table)
+        (js-call source-identity :set owner table)))
     runtime)
 
   (defun managedSourceIdentityOwner (runtime)
@@ -703,12 +705,13 @@
            (record (js-object :target target :state state :invoke invoke
                      :fastGet fastGet :fastApply undefined
                      :observer current-boundary :realm realm :closeToken close-token :directGet t))
-           (proxy (new globalThis.Proxy target decoded-source-handler)))
-      (when (= (value-type globalThis.WeakRef) "function")
-        (let ((realm-records (when realm (get realm :records))))
-          (cond
-            ((Array/isArray records) (push-weak-record records (new globalThis.WeakRef record)))
-            ((Array/isArray realm-records) (push-weak-record realm-records (new globalThis.WeakRef record))))))
+           (proxy (new globalThis.Proxy target decoded-source-handler))
+           (realm-records (when realm (get realm :records))))
+      (when (or (and (not close-token) (Array/isArray records)) (Array/isArray realm-records))
+        (when (= (value-type globalThis.WeakRef) "function")
+          (if (Array/isArray records)
+            (push-weak-record records (new globalThis.WeakRef record))
+            (push-weak-record realm-records (new globalThis.WeakRef record)))))
       (js-call decoded-source-records :set target record)
       (js-call source-boundaries :set proxy record)
       proxy))
