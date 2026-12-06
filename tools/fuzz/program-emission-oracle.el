@@ -5,8 +5,6 @@
   (add-to-list 'load-path (expand-file-name "compiler" root)))
 (require 'json)
 (require 'eliscript)
-(set-language-environment "UTF-8")
-(prefer-coding-system 'utf-8-unix)
 (setq coding-system-for-read 'utf-8-unix
       coding-system-for-write 'utf-8-unix)
 

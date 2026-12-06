@@ -15,31 +15,12 @@
   (add-to-list 'load-path (expand-file-name "compiler" project-directory))
   (add-to-list 'load-path (expand-file-name "tests" project-directory)))
 
-(set-language-environment "UTF-8")
-(prefer-coding-system 'utf-8-unix)
-(setq coding-system-for-read 'utf-8-unix)
-(setq coding-system-for-write 'utf-8-unix)
+(setq coding-system-for-read 'utf-8-unix
+      coding-system-for-write 'utf-8-unix)
 (set-terminal-coding-system 'utf-8-unix)
 
 (require 'json)
 (require 'bootstrap-tests)
-
-(defun eliscript-reader-fuzz-oracle--ascii-json (value)
-  "Serialize VALUE as portable ASCII-only JSON."
-  (let ((json (decode-coding-string
-               (json-serialize value :null-object nil :false-object :false)
-               'utf-8-unix)))
-    (with-temp-buffer
-      (dolist (character (string-to-list json))
-        (cond
-         ((<= character #x7f) (insert character))
-         ((<= character #xffff) (insert (format "\\u%04X" character)))
-         (t
-          (let* ((codepoint (- character #x10000))
-                 (high (+ #xd800 (ash codepoint -10)))
-                 (low (+ #xdc00 (logand codepoint #x3ff))))
-            (insert (format "\\u%04X\\u%04X" high low))))))
-      (buffer-string))))
 
 (defun eliscript-reader-fuzz-oracle--result (case)
   "Return the normalized seed reader result for fuzz CASE."
@@ -75,7 +56,8 @@
                         :null-object nil
                         :false-object :false))
                  (result (eliscript-reader-fuzz-oracle--result case)))
-            (princ (eliscript-reader-fuzz-oracle--ascii-json result))
+            (princ (eliscript-bootstrap-tests-ascii-json
+                    (eliscript-bootstrap-tests-serialize-json result)))
             (princ "\n")
             (clrhash eliscript-bootstrap-tests--position-index-cache)))))))
 

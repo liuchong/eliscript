@@ -651,6 +651,20 @@
            (buffer-string))
        (signal (car err) (cdr err))))))
 
+(defun eliscript-bootstrap-tests-ascii-json (json)
+  "Return JSON with non-ASCII code points escaped portably."
+  (replace-regexp-in-string
+   "[^[:ascii:]]"
+   (lambda (match)
+     (let ((character (aref match 0)))
+       (if (<= character #xffff)
+           (format "\\u%04X" character)
+         (let* ((value (- character #x10000))
+                (high (+ #xd800 (ash value -10)))
+                (low (+ #xdc00 (logand value #x3ff))))
+           (format "\\u%04X\\u%04X" high low)))))
+   json t t))
+
 (provide 'bootstrap-tests)
 
 ;;; bootstrap-tests.el ends here

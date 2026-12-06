@@ -60,7 +60,7 @@
   (defconst seed-script (js-call (js-array
     "(progn"
     " (require 'json) (require 'eliscript)"
-    " (set-language-environment \"UTF-8\")"
+    " (setq coding-system-for-read 'utf-8-unix coding-system-for-write 'utf-8-unix)"
     " (defun tdz-parity-js (text) (decode-coding-string (substring-no-properties text) 'utf-8-unix))"
     " (defun tdz-parity-emission (value)"
     "   `((javascript . ,(tdz-parity-js (eliscript-emission-javascript value)))"

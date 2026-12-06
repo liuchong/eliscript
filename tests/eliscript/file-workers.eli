@@ -10,11 +10,21 @@
   (import "../dist/bootstrap/compiler.mjs" compile-string)
   (import "../tools/backends/build.mjs" root)
   (import "../tools/testing/file-workers.mjs"
-    FILE_WORKERS isExclusiveTestFile parseTestFileArgs partitionTestFiles scheduleTestFiles runTestFiles workerTestArguments parseSuiteArgs runSuiteCommand)
+    FILE_WORKERS isExclusiveTestFile parseTestFileArgs partitionTestFiles resolveParallelConfig scheduleTestFiles runTestFiles workerTestArguments parseSuiteArgs runSuiteCommand)
   (import "../tools/testing/fixture-environment.mjs" fixtureChildArguments prepareFixtureEnvironment)
 
   (defasync tick ()
     (await (new globalThis.Promise (lambda (resolve reject) (funcall globalThis.setImmediate resolve)))))
+
+  (test "parallel tests honor a lower aggregate RSS cap before the first telemetry sample"
+    (lambda ()
+      (let ((environment (js-object :ELISCRIPT_TEST_PARALLEL "1"
+                                    :ELISCRIPT_TEST_AGGREGATE_RSS_BYTES "4200000000")))
+        (js-call assert :strictEqual
+          (get (resolveParallelConfig environment) :aggregateCeilingBytes) 4200000000)
+        (put environment :ELISCRIPT_TEST_TOTAL_RSS_BYTES "4000000000")
+        (js-call assert :strictEqual
+          (get (resolveParallelConfig environment) :aggregateCeilingBytes) 4000000000))))
 
   (test "a requested file runs once even when an archived copy has the same path suffix"
     (async ()
@@ -279,6 +289,7 @@
                  (node-bin (or (get (get globalThis.process :env) :NODE) "node"))
                  (env (Object/assign (js-object) (get globalThis.process :env)
                         (js-object :ELISCRIPT_TEST_SUITE_LEDGER ledger-path
+                                   :BUN_TEST_RUNNER ""
                                    :ELISCRIPT_SUITE_RUN_ID "run-1"))))
             (await (writeFile script-a
               (compile-string "(import \"node:test\" test) (test \"a\" (lambda () nil))" "pass-a.eli")))

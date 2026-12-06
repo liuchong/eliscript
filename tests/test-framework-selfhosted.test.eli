@@ -140,6 +140,21 @@
         (ok (>= (get stats :admissionPauses) 1))
         (ok (>= (get stats :peakAggregateRssBytes) (* 600 1024 1024))))))
 
+    (it "uses the supervisor's lower memory ceiling when admitting another worker" (async ()
+      (let* ((items (js-array
+                      (js-object :estimatedRssBytes 400)
+                      (js-object :estimatedRssBytes 400)))
+             (active 0) (peak 0))
+        (await (runMemoryAwareLptQueue items
+                 (js-object :maxWorkers 2 :aggregateCeilingBytes 2000)
+                 (js-object
+                   :getLiveTelemetry (lambda () (js-object :aggregateRssBytes 0 :ceilingBytes 1000))
+                   :runItem (async (_)
+                     (setq active (1+ active) peak (Math/max peak active))
+                     (await (Promise/resolve nil))
+                     (setq active (1- active))))))
+        (equal peak 1))))
+
     (it "summarizes suite runs, formats summaries, and writes latest-report.json" (async ()
       (let* ((root (make-temp-dir "eliscript-reporter-"))
              (summary (summarizeSuiteRun (js-object

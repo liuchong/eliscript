@@ -191,6 +191,8 @@
                                (parse-positive-int (worker-optional env "ELISCRIPT_HEAVY_WORKERS"))))
            (node-override (or (parse-positive-int (worker-optional opts "nodeWorkers"))
                               (parse-positive-int (worker-optional env "ELISCRIPT_NODE_WORKERS"))))
+           (aggregate-override (parse-positive-int (worker-optional env "ELISCRIPT_TEST_AGGREGATE_RSS_BYTES")))
+           (total-override (parse-positive-int (worker-optional env "ELISCRIPT_TEST_TOTAL_RSS_BYTES")))
            (parallel (or (= (worker-optional opts "parallel") t)
                          (= (worker-optional env "ELISCRIPT_TEST_PARALLEL") "1")
                          (and (not (nil? worker-override)) (> worker-override 1))))
@@ -217,7 +219,9 @@
         :maxWorkers max-workers
         :heavyWorkers heavy-workers
         :nodeWorkers node-workers
-        :aggregateCeilingBytes (if parallel default-agg undefined))))
+        :aggregateCeilingBytes (if parallel
+          (Math/min default-agg (or aggregate-override default-agg) (or total-override default-agg))
+          undefined))))
 
   (defun raiseProcessMaxListeners (&optional target)
     (let ((limit (or target 64)))
@@ -426,6 +430,7 @@
     "ELISCRIPT_TEST_SUITE_LEDGER" "ELISCRIPT_DEFER_SUITE_FINALIZE"
     "ELISCRIPT_TEST_PARALLEL" "ELISCRIPT_TEST_WORKERS"
     "ELISCRIPT_HEAVY_WORKERS" "ELISCRIPT_NODE_WORKERS"
+    "ELISCRIPT_TEST_AGGREGATE_RSS_BYTES"
     "ELISCRIPT_TEST_IR_CACHE" "ELISCRIPT_DISABLE_TEST_IR_CACHE"
     "ELISCRIPT_TEST_KEEP_GOING")))
   (defconst bound-env-keys (new globalThis.Set (js-array

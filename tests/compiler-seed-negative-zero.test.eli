@@ -12,7 +12,7 @@
   (defconst emacs (get (get globalThis.process :env) :EMACS "emacs"))
   (defconst load-module (js* "(specifier) => import(specifier)"))
   (defconst host-truth (js* "(value) => !!value"))
-  (defconst loadReader (str "(progn (set-language-environment \"UTF-8\") (prefer-coding-system 'utf-8-unix) (setq coding-system-for-write 'utf-8-unix) (set-terminal-coding-system 'utf-8-unix) (load-file " (JSON/stringify (resolve root "compiler/eliscript-reader.el")) "))"))
+  (defconst loadReader (str "(progn (setq coding-system-for-read 'utf-8-unix coding-system-for-write 'utf-8-unix) (set-terminal-coding-system 'utf-8-unix) (load-file " (JSON/stringify (resolve root "compiler/eliscript-reader.el")) "))"))
   (defconst tokens (js-array "-0" "-00" "-000" "-0." "-00." "-0.0" "-00.000" "-.0" "-.00" "-0e0" "-00e-00" "-0E+2" "-0.00e-20" "-1e-9999"))
   (defvar directory undefined) (defvar compiler undefined) (defvar reader undefined) (defvar seed undefined) (defvar source undefined) (defvar filename undefined)
   (defun runEmacs (arguments_ env)

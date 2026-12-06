@@ -7,8 +7,6 @@
   (add-to-list 'load-path tests-directory)
   (add-to-list 'load-path (expand-file-name "compiler" project-directory)))
 
-(set-language-environment "UTF-8")
-(prefer-coding-system 'utf-8-unix)
 (setq coding-system-for-read 'utf-8-unix
       coding-system-for-write 'utf-8-unix)
 (set-terminal-coding-system 'utf-8-unix)
