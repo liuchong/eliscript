@@ -155,6 +155,24 @@
                      (setq active (1- active))))))
         (equal peak 1))))
 
+    (it "retains a late-peaking worker's memory estimate after its cold-start window" (async ()
+      (let* ((events (js-array))
+             (items (js-array
+                      (js-object :name "late" :estimatedRssBytes 300 :delay 45)
+                      (js-object :name "short" :estimatedRssBytes 300 :delay 15)
+                      (js-object :name "large" :estimatedRssBytes 500 :delay 0))))
+        (await (runMemoryAwareLptQueue items
+                 (js-object :maxWorkers 3 :aggregateCeilingBytes 1000 :coldStartGraceMs 1 :pollMs 5)
+                 (js-object
+                   :getLiveTelemetry (lambda () (js-object :aggregateRssBytes 0))
+                   :runItem (async (item)
+                     (js-call events :push (str "start " (get item :name)))
+                     (await (new globalThis.Promise (lambda (resolve-step)
+                       (funcall globalThis.setTimeout resolve-step (get item :delay)))))
+                     (js-call events :push (str "finish " (get item :name)))))))
+        (deepEqual events (js-array "start late" "start short" "finish short"
+                                    "finish late" "start large" "finish large")))))
+
     (it "summarizes suite runs, formats summaries, and writes latest-report.json" (async ()
       (let* ((root (make-temp-dir "eliscript-reporter-"))
              (summary (summarizeSuiteRun (js-object

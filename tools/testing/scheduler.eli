@@ -51,12 +51,17 @@
                   (when wake-timer
                     (funcall globalThis.clearTimeout wake-timer)
                     (setq wake-timer nil)))
-                (cold-reserve-bytes (now)
-                  (let ((sum 0))
+                (reserved-rss (now live-rss)
+                  (let ((estimated 0) (starting 0))
                     (js-call in-flight :forEach (lambda (rec)
-                      (when (< (- now (get rec :startedAt)) cold-grace-ms)
-                        (setq sum (+ sum (get rec :estimatedRssBytes))))))
-                    sum))
+                      (let ((bytes (get rec :estimatedRssBytes)))
+                        (setq estimated (+ estimated bytes))
+                        (when (< (- now (get rec :startedAt)) cold-grace-ms)
+                          (setq starting (+ starting bytes))))))
+                    ;; A test may compile a larger project late in its run.
+                    ;; Hold its profiled reservation until it exits, without
+                    ;; adding the same estimate to the observed RSS twice.
+                    (Math/max estimated (+ live-rss starting))))
                 (live-telemetry ()
                   (when (= (value-type get-telemetry) "function")
                     (funcall get-telemetry)))
@@ -74,8 +79,7 @@
                            (supervisor-ceiling (num-or (when snap (get snap :ceilingBytes)) agg-ceiling))
                            (effective-ceiling (Math/min admission-ceiling
                              (Math/floor (* supervisor-ceiling admission-ratio))))
-                           (reserved (cold-reserve-bytes now))
-                           (projected (+ live-rss reserved (item-rss-estimate entry))))
+                           (projected (+ (reserved-rss now live-rss) (item-rss-estimate entry))))
                       (<= projected effective-ceiling))))
                 (schedule-wake ()
                   (unless (or settled wake-timer)
