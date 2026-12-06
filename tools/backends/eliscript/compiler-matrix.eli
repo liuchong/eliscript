@@ -368,11 +368,17 @@
     (let* ((response (if owned input (clone input)))
            (archive (if owned (takeOwnedCompilerArchiveMetadata response) undefined)))
       (unless (= (field response "target") target) (matrix-error "compiler returned a different product target"))
-      (when (and compact-native-typed (= target "native") (/= (get response :abi) "memory-u32")
-                 (not (undefined? (get response :typed))))
-        (let ((abi (snapshotNativeManagedRuntimeABI
-                     (js-object :typed (get response :typed) :descriptor (get response :descriptor)))))
-          (setq response (Object/assign (js-object) response (js-object :typed (get abi :typed))))))
+      (when (and compact-native-typed (= target "native") (/= (get response :abi) "memory-u32"))
+        (let* ((metadata (otherwise archive response))
+               (typed (get metadata :typed)))
+          (unless (undefined? typed)
+            ;; The compact consumer owns only the detached ABI projection.
+            ;; Drop the private lowering before the first archive write.
+            (let ((abi (snapshotNativeManagedRuntimeABI
+                         (js-object :typed typed :descriptor (get response :descriptor)))))
+              (setq response (Object/assign (js-object) response
+                               (js-object :typed (get abi :typed) :debug (get metadata :debug))))
+              (setq archive undefined)))))
       (await (mkdir directory (js-object :recursive t)))
       (let ((product (js-object :target target :entry (get response :entry) :directory directory :modules (js-array))))
         (if (= target "javascript")
@@ -634,7 +640,12 @@
           :test (get record :id))
         (= (get options :functionalRuntimeProfile) "small"))))
   (defconst sorted-response-cache (new globalThis.WeakMap))
-  (defasync matrix-project-response (record request session mode options outcome cell-index)
+
+  (defun compact-native-archive-request-p (request)
+    (and (= (get request :operation) "project") (= (get request :target) "native")
+         (not (eq (get request :debug false) t))))
+
+  (defasync matrix-project-response (record request session mode options outcome cell-index compact-native-typed)
     (let* ((signal (get options :signal)) (_abort (aborted signal))
            (original (get record :original))
            (bound-header (when original (get original :functionalPartition)))
@@ -661,9 +672,15 @@
           (setq previous undefined)
           (let ((request-options (matrix-spread (js-object :signal signal)
                     (if (undefined? mode) (js-object) (js-object :responseMode mode)))))
-            (setq response (await (if (= (get options :retainArtifacts) false)
-              (requestOriginalCompilerProduct session request request-options)
-              (js-call session :request request request-options)))))
+            (setq response (await (cond
+              ((and compact-native-typed (eq (get options :retainArtifacts) false)
+                    (undefined? (get options :execute))
+                    (not eligible) (/= (get record :kind) "stage")
+                    (compact-native-archive-request-p request))
+               (requestOriginalCompilerProduct session request request-options compilerArchiveRequestToken))
+              ((= (get options :retainArtifacts) false)
+               (requestOriginalCompilerProduct session request request-options))
+              (t (js-call session :request request request-options))))))
           (when eligible (put outcome :compilation (js-object :kind "compiled" :requestSha256 key)))))
       (put outcome :responseTransfer (if reused "retained-snapshot"
         (if (isOwnedCompilerBuildProduct response) "owned-build" "public-wire")))
@@ -995,7 +1012,7 @@
                       (put outcome :productIdentitySha256 (get product :identitySha256)))))
                 (progn
                   (setq response (await (matrix-phase outcome "compilationMs"
-                    (async () (await (matrix-project-response record request session mode options outcome index))))))
+                    (async () (await (matrix-project-response record request session mode options outcome index compact-native-typed))))))
                   (if (= (get record :kind) "stage")
                     (progn
                       (await (saveCompilerMetadata (join directory "stage-response.json") response))
@@ -1861,7 +1878,11 @@
                             (response undefined))
                         (try
                           (let* ((req-options (if (undefined? (get msg :mode)) (js-object) (js-object :responseMode (get msg :mode))))
-                                 (res (await (requestOriginalCompilerProduct session (get msg :request) req-options)))
+                                 (request (get msg :request))
+                                 (res (await (if (and (get msg :compactNativeTyped) (not (get msg :stageKind))
+                                                      (compact-native-archive-request-p request))
+                                                 (requestOriginalCompilerProduct session request req-options compilerArchiveRequestToken)
+                                               (requestOriginalCompilerProduct session request req-options))))
                                  (comp-ms (- (js-call performance :now) compile-started))
                                  (xfer (if (isOwnedCompilerBuildProduct res) "owned-build" "public-wire")))
                             (setq response res)
