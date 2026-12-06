@@ -15,6 +15,38 @@
   (defun raises (thunk expected) (js-call (expect thunk) :toThrow expected))
   (defun at-most (actual expected) (js-call (expect actual) :toBeLessThanOrEqual expected))
 
+  (test "short vector slices alternate source reads and destination writes" (lambda ()
+    (let* ((values (persistentVector 0 1 2 3 4 5 6 7))
+           (state (aref values VECTOR_STATE))
+           (tail (aref state "tail"))
+           (host-global (js* "globalThis"))
+           (ArrayConstructor globalThis.Array)
+           (descriptor (Object/getOwnPropertyDescriptor host-global "Array"))
+           (events (js-array))
+           (result undefined)
+           (observed-tail (new globalThis.Proxy tail (js-object
+             :get (lambda (target key receiver)
+               (unless (eq key "length") (js-call events :push (str "read " key)))
+               (Reflect/get target key receiver)))))
+           (SelectedArray (new globalThis.Proxy ArrayConstructor (js-object
+             :construct (lambda (target arguments new-target)
+               (new globalThis.Proxy (Reflect/construct target arguments new-target) (js-object
+                 :set (lambda (destination key value receiver)
+                   (js-call events :push (str "write " key))
+                   (when (eq key "0") (put tail 2 "updated"))
+                   (Reflect/set destination key value receiver)))))))))
+      (try
+        (put state :tail observed-tail)
+        (put host-global :Array SelectedArray)
+        (setq result (js-call values :sliceVector 1 7))
+        (finally
+          (Object/defineProperty host-global "Array" descriptor)
+          (put state :tail tail)))
+      (same-values events
+        (js-array "read 1" "write 0" "read 2" "write 1" "read 3" "write 2"
+                  "read 4" "write 3" "read 5" "write 4" "read 6" "write 5"))
+      (same-values (Array/from result) (js-array 1 "updated" 3 4 5 6)))))
+
   (test "vector native methods retain undefined defaults and observable signatures" (lambda ()
     (js-call (js-array EMPTY_VECTOR (subvec (persistentVector 1) 0 0)) :forEach
       (lambda (value)
