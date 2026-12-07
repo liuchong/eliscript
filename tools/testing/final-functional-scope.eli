@@ -1,5 +1,5 @@
 (module tools.testing.final-functional-scope
-  (import "./file-workers.mjs" parseTestFileArgs partitionTestFiles runTestFiles workerTestArguments collectPassedFileDigests isExclusiveTestFile isHeavyParallelTestFile isSharedBuilderTestFile lptFileIndices resolveParallelConfig workerRunRequest runLptQueue raiseProcessMaxListeners testFileWeight)
+  (import "./file-workers.mjs" parseTestFileArgs partitionTestFiles runTestFiles workerTestArguments collectPassedFileDigests isExclusiveTestFile isHeavyParallelTestFile isParallelExclusiveTestFile lptFileIndices resolveParallelConfig workerRunRequest runLptQueue raiseProcessMaxListeners testFileWeight)
   (import "./resource-supervisor.mjs" startResourceSupervisor)
   (import "./fixture-environment.mjs" prepareFixtureEnvironment fixtureChildArguments)
   (import "./wire-call-cases.mjs" wireCallProfile)
@@ -355,7 +355,8 @@
                                                                      "wasm-managed-regexp.test.mjs"
                                                                      "wasm-managed-project-linking.test.mjs")
                                                            :includes (basename file))))
-                       (exclusive (or (isSharedBuilderTestFile file) small-host-exclusive))
+                       (exclusive (or small-host-exclusive
+                                      (isParallelExclusiveTestFile file (get parallel-config :maxWorkers))))
                        (wire-call-sharded (and shard (wireCallProfile environment) (= (basename file) (basename wire-runtime-file))))
                        (shard-count (if (and can-intra-shard (not wire-call-sharded))
                                       (or (js-call INTRA_FILE_SHARDS :get (basename file)) 1)

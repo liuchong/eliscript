@@ -3505,9 +3505,10 @@
         (sweepDeadSourceEntries ()
           (let ((released 0))
             (when (> (get sourceCache :size) 0)
-              (let ((deadEntries (js-array))
-                    (releaseFn (aref wasmFunctions "heap-release"))
-                    (dv (when directViewFn (funcall directViewFn))))
+              (let* ((deadEntries (js-array))
+                     (releaseFn (aref wasmFunctions "heap-release"))
+                     (dv (when releaseFn
+                           (if directViewFn (funcall directViewFn) (when hasDirectWasmMemory (view))))))
                 (js-call sourceCache :forEach (lambda (entry)
                   (when (and entry (get entry :reference) (undefined? (js-call (get entry :reference) :deref)))
                     (js-call deadEntries :push entry))))

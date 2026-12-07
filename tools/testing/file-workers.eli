@@ -46,6 +46,18 @@
     "dogfood-action.test.mjs" "dogfood-workflow.test.mjs")))
   (defun isSharedBuilderTestFile (file)
     (js-call shared-builder-files :has (basename file)))
+  ;; A cold compiler or the full reader fuzz proof can use the entire small
+  ;; runner. Serial admission keeps its subprocess deadlines meaningful.
+  (defconst deadline-sensitive-files (new globalThis.Set (js-array
+    "bootstrap-compiler.test.mjs"
+    "bootstrap-emitter.test.mjs"
+    "bootstrap-emitter-selfhosted.test.mjs"
+    "direct-wasm-backend.test.mjs"
+    "reader-program-fuzz-acceptance-selfhosted.test.mjs")))
+  (defun isParallelExclusiveTestFile (file max-workers)
+    (or (isSharedBuilderTestFile file)
+        (and (<= max-workers 2)
+             (js-call deadline-sensitive-files :has (basename file)))))
   (defconst standard-bun-files (new globalThis.Set (js-array
     "compiler-seed-runtime-identity.test.mjs" "compiler-corpus-matchers-selfhosted.test.mjs"
     "compiler-package-session.test.mjs" "direct-wasm-backend.test.mjs" "wasm-managed-symbols.test.mjs"
@@ -390,7 +402,8 @@
                             (let* ((file (aref files index))
                                    (heavy (isHeavyParallelTestFile file))
                                    (weight (estimateTestWeight profile file (test-file-weight file))))
-                              (js-object :index index :file file :heavy heavy :exclusive (isSharedBuilderTestFile file) :weight weight
+                              (js-object :index index :file file :heavy heavy
+                                :exclusive (isParallelExclusiveTestFile file max-workers) :weight weight
                                 :estimatedRssBytes (estimateTestRssBytes profile file heavy)))))
                             :sort (lambda (a b)
                               (let ((diff (- (get b :weight) (get a :weight))))
@@ -1047,4 +1060,4 @@
   (when (and (> (js-length (get globalThis.process :argv)) 1)
              (= (basename (aref (get globalThis.process :argv) 1)) "file-workers.mjs"))
     (main))
-  (export FILE_WORKERS isExclusiveTestFile isHeavyParallelTestFile isSharedBuilderTestFile partitionTestFiles parseTestFileArgs scheduleTestFiles runTestFiles workerTestArguments collectPassedFileDigests computeCommandSignature parseSuiteArgs runSuiteCommand sortFilesByLpt lptFileIndices resolveParallelConfig nodeTestPlan workerRunRequest runLptQueue raiseProcessMaxListeners testFileWeight))
+  (export FILE_WORKERS isExclusiveTestFile isHeavyParallelTestFile isSharedBuilderTestFile isParallelExclusiveTestFile partitionTestFiles parseTestFileArgs scheduleTestFiles runTestFiles workerTestArguments collectPassedFileDigests computeCommandSignature parseSuiteArgs runSuiteCommand sortFilesByLpt lptFileIndices resolveParallelConfig nodeTestPlan workerRunRequest runLptQueue raiseProcessMaxListeners testFileWeight))

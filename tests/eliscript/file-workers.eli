@@ -10,7 +10,7 @@
   (import "../dist/bootstrap/compiler.mjs" compile-string)
   (import "../tools/backends/build.mjs" root)
   (import "../tools/testing/file-workers.mjs"
-    FILE_WORKERS isExclusiveTestFile parseTestFileArgs partitionTestFiles resolveParallelConfig scheduleTestFiles runTestFiles workerTestArguments parseSuiteArgs runSuiteCommand)
+    FILE_WORKERS isExclusiveTestFile isParallelExclusiveTestFile parseTestFileArgs partitionTestFiles resolveParallelConfig scheduleTestFiles runTestFiles workerTestArguments parseSuiteArgs runSuiteCommand)
   (import "../tools/testing/fixture-environment.mjs" fixtureChildArguments prepareFixtureEnvironment)
 
   (defasync tick ()
@@ -25,6 +25,36 @@
         (put environment :ELISCRIPT_TEST_TOTAL_RSS_BYTES "4000000000")
         (js-call assert :strictEqual
           (get (resolveParallelConfig environment) :aggregateCeilingBytes) 4000000000))))
+
+  (test "small parallel runs isolate the complete cold Seed and fuzz files"
+    (async ()
+      (let ((files (js-array "bootstrap-compiler.test.mjs" "bootstrap-emitter.test.mjs"
+                     "bootstrap-emitter-selfhosted.test.mjs"
+                     "direct-wasm-backend.test.mjs" "reader-program-fuzz-acceptance-selfhosted.test.mjs")))
+        (js-call files :forEach (lambda (file)
+          (js-call assert :strictEqual (isParallelExclusiveTestFile (str "tests/" file) 2) t)
+          (js-call assert :strictEqual (isParallelExclusiveTestFile (str "tests/" file) 4) false))))
+      (js-call assert :strictEqual (isParallelExclusiveTestFile "tests/bootstrap-emitter-copy.test.mjs" 2) false)
+      (js-call assert :strictEqual (isParallelExclusiveTestFile "tests/pages-runtime.test.mjs" 4) t)
+      (let* ((cold "tests/bootstrap-emitter-selfhosted.test.mjs")
+             (ordinary (js-array "tests/a.test.mjs" "tests/b.test.mjs"))
+             (active (new globalThis.Map))
+             (supervisor (js-object :failure nil :run (lambda (request)
+               (new globalThis.Promise (lambda (complete)
+                 (js-call active :set (get request :file) complete))))))
+             (running (scheduleTestFiles (js-call ordinary :concat (js-array cold))
+                        supervisor (js-object :parallelWorkers 2))))
+        (try
+          (progn
+            (js-call assert :deepStrictEqual (Array/from (js-call active :keys)) (js-array cold))
+            (let ((complete (js-call active :get cold)))
+              (js-call active :delete cold)
+              (funcall complete (js-object :exitCode 0)))
+            (await (tick))
+            (js-call assert :deepStrictEqual (Array/from (js-call active :keys)) ordinary))
+          (finally
+            (js-call active :forEach (lambda (complete) (funcall complete (js-object :exitCode 0))))))
+        (js-call assert :strictEqual (get (await running) :exitCode) 0))))
 
   (test "a requested file runs once even when an archived copy has the same path suffix"
     (async ()
