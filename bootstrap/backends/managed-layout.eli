@@ -71,7 +71,7 @@
   ;;   - qwords 0..23  (byte offsets 1168..1352): strong roots, prototypes & caches
   ;;   - qwords 24..38 (byte offsets 1360..1472): 15 weak well-known Symbol handles
   ;;   - qwords 39..294 (byte offsets 1480..3520): 256 weak named-function bucket heads
-  ;; Section D: FFI handle table scalars & rt-scope cache (words 882..891, byte offsets 3528..3564)
+  ;; Section D: FFI handle table scalars, pin chain & rt-scope cache (words 882..891, byte offsets 3528..3564)
   (defconst CONTROL_U32_SCALAR_WORDS 36)
   (defconst CONTROL_WEAK_COUNT_BUCKETS 256)
   (defconst CONTROL_U32_TOTAL_WORDS 292)
@@ -129,6 +129,7 @@
         :ffiHandleTable 3528
         :ffiHandleCount 3532
         :ffiFreeHead 3536
+        :pinnedRootHead 3540
         :rtScopeCache 3544)))
 
   (defconst CONTROL_V64_OFFSETS

@@ -168,13 +168,15 @@ bounds `minSegAddr`/`maxSegEnd` at 56 and 60, `liveBytes` at 64, `freeBytes` at
 `weakTableHead` at 96, `autoThreshold` at 100, `allocDebt` at 104,
 `collectionsCount` at 108, `moduleStatus` at 112, `exceptionPending` at 116,
 `runtimeErrorKind` at 120, `pinnedObjectsCount` at 136, `gcStateFlags` at 140
-(bit 0: mark parity; bit 1: module namespace tag flag), and the 256 weak
+(bits 0–3: mark parity, module namespace tags, identity tables, and a
+registered dynamic weak key), and the 256 weak
 named-function bucket counts from 144. From byte 1168 it holds 8-byte-aligned
 `Val64` slots: 24 named roots and prototypes, 15 weak well-known symbol handles
 from 1360, and 256 weak named-function bucket heads from 1480. `pendingException`
 sits at 1184, the cached `AggregateError.prototype` direct header pointer at
 1356, the `ffiHandleTable`/`ffiHandleCount`/`ffiFreeHead` scalars at 3528..3536,
-and the `rtScopeCache` (`frame`, `owner`, `data`, `idleAnchorHdr`) at 3544..3560.
+the `pinnedRootHead` at 3540, and the `rtScopeCache` (`frame`, `owner`,
+`data`, `idleAnchorHdr`) at 3544..3560.
 
 The byte budget is honest about every byte the heap owns. `ownedBytes`
 (`Control + 84`) and `maxBytes` (`Control + 88`) cover the fixed `Control` block
@@ -267,6 +269,14 @@ module bindings, pending exceptions, FFI handles and pinned objects, and `retire
 increments the lifetime epoch at byte 4 while preserving `heapSerial` (`228`) and
 resetting the live-object head at byte 12. `retire` deliberately preserves the
 growth cursor, the static image header and every read-only byte.
+
+Before a heap registers its first dynamic weak key, pins form an intrusive
+list in the existing object headers. First pin and final release update the
+list, and collection enumerates that list. The next link shares the ephemeron
+head word. The previous link shares the gray-work word and is restored after
+marking. The first dynamic weak-key registration clears the list and restores
+allocation-order root scanning for that heap. This gives ephemerons both
+scratch words and preserves the order of guest and host marking.
 
 ## Compiler-private root scopes
 
