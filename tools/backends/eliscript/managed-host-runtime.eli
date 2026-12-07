@@ -2054,7 +2054,9 @@
                         (js-call v :setUint32 136 (if objClean 1 0) t)
                         (if (or hasDirectWasmMemory forceArray)
                           (progn
-                            (js-call v :setUint32 140 (if (and objClean (pristineHostArrayPrototypeOnlyP)) 1 0) t)
+                            ;; The first write can run a replaced DataView setter.
+                            (js-call v :setUint32 140
+                              (if (and (pristineHostObjectPrototypeP) (pristineHostArrayPrototypeOnlyP)) 1 0) t)
                             (setq hostProtoCleanPending false))
                           (progn
                             (js-call v :setUint32 140 0 t)
