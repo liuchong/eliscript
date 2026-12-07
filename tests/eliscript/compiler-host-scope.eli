@@ -956,7 +956,7 @@
                    "             (sourceMap . ,(json-parse-string (eliscript-emission-source-map emission)))))) cases)))"
                    "  (let ((coding-system-for-write 'utf-8-unix))"
                    "   (with-temp-file (getenv \"ELISCRIPT_SCOPE_OUTPUT\")"
-                   "    (insert (decode-coding-string (json-serialize (vconcat values)) 'utf-8-unix)))))))") :join "\n"))
+                   "    (insert (decode-coding-string (json-serialize (vconcat values)) 'utf-8-unix))))))") :join "\n"))
                  (env (Object/assign (js-object) (get globalThis.process :env)
                    (js-object :ELISCRIPT_SCOPE_INPUT input :ELISCRIPT_SCOPE_OUTPUT output)))
                  (child (spawnSync (get env :EMACS "emacs") (js-array "--batch" "-Q" "-L" "compiler" "--eval" script)
