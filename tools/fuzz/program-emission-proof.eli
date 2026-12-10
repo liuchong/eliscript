@@ -66,11 +66,17 @@
              (when (< (js-length samples) 8)
                (js-call samples :push (js-object :index (get record :index) :filename (get record :filename) :kind (get record :kind)))))))
       (try
-        (let ((file (await (open input "wx"))))
+        (let ((file (await (open input "wx"))) (block ""))
           (try
-            (while (< index (js-length cases))
-              (await (js-call file :writeFile (+ (JSON/stringify (aref cases index)) "\n")))
-              (setq index (1+ index)))
+            (progn
+              (while (< index (js-length cases))
+                (setq block (+ block (JSON/stringify (aref cases index)) "\n"))
+                (when (>= (js-length block) 1048576)
+                  (await (js-call file :writeFile block))
+                  (setq block ""))
+                (setq index (1+ index)))
+              (when (> (js-length block) 0)
+                (await (js-call file :writeFile block))))
             (finally (await (js-call file :close)))))
         (let ((count (await (runFuzzProofCommand
                  (js-array (get (get globalThis.process :env) :EMACS "emacs") "--batch" "-Q" "--script"
