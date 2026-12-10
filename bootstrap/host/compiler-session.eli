@@ -6,7 +6,8 @@
     project-build-report project-check-report project-cache-lookup project-cache-decision
     evaluation-operation-request evaluation-input-description
     evaluation-form-description evaluation-module-description)
-  (import "../backends/managed.mjs" lower-managed-program lower-managed-project)
+  (import "../backends/managed.mjs" lower-managed-program lower-managed-project
+    freeze-owned-managed-runtime-source)
   (import "../backends/memory.mjs" lower-memory-program)
   (import "../backends/wasm.mjs"
     emit-typed-memory-wasm emit-typed-memory-wasm-artifact append-metadata-section
@@ -238,22 +239,6 @@
     (put state :literalModules (get literals :modules))
     (put state :literalKey (get literals :key))
     (put state :literalCache (get literals :cache)))
-  (defun session-deep-freeze (root)
-    (let ((stack (js-array root)) (seen (new globalThis.Set)))
-      (while (> (js-length stack) 0)
-        (let ((cur (js-call stack :pop)))
-          (when (and (not (nil? cur)) (= (value-type cur) "object") (not (js-call seen :has cur)))
-            (js-call seen :add cur)
-            (if (Array/isArray cur)
-              (let ((i 0) (n (js-length cur)))
-                (while (< i n) (js-call stack :push (aref cur i)) (setq i (1+ i))))
-              (let ((keys (Object/keys cur)) (i 0))
-                (while (< i (js-length keys))
-                  (js-call stack :push (get cur (aref keys i)))
-                  (setq i (1+ i)))))
-            (Object/freeze cur)))))
-    root)
-
   (defun session-runtime (state request)
     (session-phase state "runtime-literals-start" 0)
     (let* ((source (session-string request "source" undefined))
@@ -271,7 +256,7 @@
         (let ((program (if (and (= source (get state :runtimeSource))
                                (= filename (get state :runtimeFilename)) (get state :runtime))
                           (get state :runtime)
-                          (session-deep-freeze (session-runtime-ir state source filename "runtime-program" -1)))))
+                          (freeze-owned-managed-runtime-source (session-runtime-ir state source filename "runtime-program" -1)))))
           (session-phase state "runtime-program-complete" 0)
           ;; Restore only after every literal and the runtime succeeded. A
           ;; failed restore still leaves the previous session unpublished.
