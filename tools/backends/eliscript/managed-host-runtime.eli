@@ -1061,7 +1061,12 @@
                                          (u8Prototype (when globalThis.Uint8Array globalThis.Uint8Array.prototype))
                                          (typedArrayPrototype (when u8Prototype (funcall hostPrototypeOf u8Prototype)))
                                          (parent (funcall hostPrototypeOf actual))
+                                         ;; Lazy Web constructors can initialize host
+                                         ;; modules. Ordinary prototype reads need none.
                                          (isWebProto (and parent
+                                                          (not (or (eq parent prototype) (eq parent arrayPrototype)
+                                                                   (eq parent functionPrototype) (eq parent mapPrototype)
+                                                                   (eq parent setPrototype)))
                                                           (or (and globalThis.URL (eq parent globalThis.URL.prototype))
                                                               (and globalThis.Request (eq parent globalThis.Request.prototype))
                                                               (and globalThis.Response (eq parent globalThis.Response.prototype))
