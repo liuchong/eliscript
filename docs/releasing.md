@@ -20,6 +20,23 @@ official stable release above 32.0.50, unless the user explicitly requests
 another choice. Retained reports from older Emacs versions remain historical
 evidence and do not satisfy current compatibility acceptance.
 
+## Seed hosts
+
+The published FEmacs `elisp v0.0.2` binaries have two macOS limitations. The
+Apple silicon binary can crash on macOS 15 when it starts a subprocess. The
+Intel binary can misidentify regular files, which stops the seed project
+compiler at its file check.
+
+For a local build on either affected platform, select GNU Emacs explicitly:
+
+```sh
+EMACS=emacs make bootstrap-release
+```
+
+The selected executable must be on `PATH`. The checkout wrappers otherwise
+prefer `elisp` when it is available. The release compatibility matrix records
+its own host for each required job.
+
 ## Rebuild and workspace lifetime
 
 Git contains the maintained sources, formal inputs and generation rules.
@@ -322,10 +339,10 @@ allowlist.
 
 ## Prerequisites
 
-Building the compiler needs headless FEmacs `elisp` (`0.0.2+`, preferred on
-`PATH`) or GNU Emacs, because the seed compiler is Emacs Lisp.
-`prepack` runs that build, so packing or publishing always ships a compiler
-derived from the current sources:
+The compiler build runs an Emacs Lisp seed. Use GNU Emacs or a compatible
+headless FEmacs `elisp` build, as described in [Seed hosts](#seed-hosts).
+`prepack` runs the seed build so the package carries a compiler derived from
+the current sources:
 
 ```sh
 ./bin/eliscript-bootstrap        # writes dist/bootstrap/*.mjs; prepack runs this

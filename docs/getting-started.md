@@ -14,12 +14,14 @@ global package installation is required.
 The maintained development baseline requires:
 
 - Git
-- Headless [FEmacs `elisp`](https://femacs.com/) `0.0.2+` (preferred when
-  present on `PATH` for `bin/eliscript-seed*`, `bin/eliscript-clean`, Stage 0
-  bootstrap, and core `make byte-compile`) and/or Emacs 29 or newer (required
-  for interactive `eliscript-mode`, `bin/eliscript-org`, `make test-editor`, and
-  `make byte-compile-org`; set `EMACS=...` to override auto-detection)
-- Bun 1.4 or newer for the default JavaScript host and development commands
+- GNU Emacs 29 or newer for the interactive editor and Org integration. It can
+  also run the seed compiler.
+- Bun 1.4 or newer for the default JavaScript host and development commands.
+
+The headless wrappers select FEmacs `elisp` first when it is on `PATH`. With
+FEmacs 0.0.2 on an Intel Mac or on Apple silicon running macOS 15, run
+`export EMACS=emacs` before the checkout commands. See the
+[seed host notes](releasing.md#seed-hosts).
 
 On Ubuntu 24.04, install the host prerequisites and Bun with:
 
@@ -31,8 +33,7 @@ export BUN_INSTALL="$HOME/.bun"
 export PATH="$BUN_INSTALL/bin:$PATH"
 ```
 
-On macOS with Homebrew, use (optionally adding `liuchong/tap/femacs` or
-`https://femacs.com/install.sh --only elisp` for fast headless Stage 0 builds):
+On macOS with Homebrew, use:
 
 ```sh
 brew install git emacs

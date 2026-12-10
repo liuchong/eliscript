@@ -29,14 +29,17 @@ describe the JavaScript, Managed WASM, Native, and browser coverage.
 
 ## Quick Start
 
-Building from source needs either headless [FEmacs `elisp`](https://femacs.com/)
-(`0.0.2` or newer, auto-detected first when present on `PATH` for Stage 0 seed
-bootstrapping and core byte compilation) or GNU Emacs 29 or newer (pinned GNU
-Emacs 32.0.50 for CI full-editor and Org compatibility; override either host
-with `EMACS=...`), Bun 1.4 or newer, and Node.js 24 or newer. The compiled Stage
-3 compiler ships in the release tarball (`eliscript@0.1.6`), so a consumer needs
-only Node.js 24+ or Bun 1.4+; releases are published to GitHub Releases and the
-npm registry (`eliscript`).
+For a source build, use GNU Emacs 29 or newer or a compatible
+[FEmacs `elisp`](https://femacs.com/) build. Install Bun 1.4 or newer and
+Node.js 24 or newer. The headless scripts prefer `elisp` when it is on `PATH`.
+If you have FEmacs 0.0.2 on an Intel Mac or on Apple silicon running macOS 15,
+set `EMACS=emacs` for local builds. See the
+[seed host notes](docs/releasing.md#seed-hosts) for details. Full-editor and Org
+compatibility in CI uses GNU Emacs 32.0.50.
+
+The compiled Stage 3 compiler ships in the release tarball
+(`eliscript@0.1.6`). A consumer needs Node.js 24+ or Bun 1.4+. Releases are
+available from GitHub Releases and the npm registry (`eliscript`).
 
 ```sh
 bun install --frozen-lockfile
