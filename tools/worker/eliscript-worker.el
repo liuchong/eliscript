@@ -47,6 +47,13 @@
   :type 'boolean
   :group 'eliscript-worker)
 
+(defconst eliscript-worker--upload-chunk-target-bytes
+  (when (eq system-type 'darwin)
+    (- (* 16 1024) 256))
+  "Preferred size of a chunk's event array when writing to the worker pipe.
+On macOS, small writes avoid repeated waits in `process-send-string'.
+Leave room for the framing fields and newline.")
+
 (cl-defstruct (eliscript-worker-request
                (:constructor eliscript-worker-request--create))
   callback
@@ -245,7 +252,8 @@
   "Send the next argument chunk for REQUEST ID on WORKER."
   (let* ((encoder (eliscript-worker-request-upload-encoder request))
          (events (and encoder
-                      (eliscript-worker-value-stream-next-chunk encoder))))
+                      (eliscript-worker-value-stream-next-chunk
+                       encoder eliscript-worker--upload-chunk-target-bytes))))
     (unless events
       (signal 'eliscript-value-stream-error
               (list "argument value stream produced no final chunk"

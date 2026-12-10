@@ -143,22 +143,28 @@
 
 (defun eliscript-value-stream--utf16-units (value)
   "Return the number of UTF-16 code units in string VALUE."
-  (cl-loop for character across value
-           sum (if (> character #xffff) 2 1)))
+  (let ((length (length value)))
+    ;; Every character in a one-byte representation fits one UTF-16 unit.
+    (if (= length (string-bytes value))
+        length
+      (cl-loop for character across value
+               sum (if (> character #xffff) 2 1)))))
 
 (defun eliscript-value-stream--text-end (value start maximum-units)
   "Return end index in VALUE after START within MAXIMUM-UNITS."
-  (let ((index start)
-        (units 0)
-        (length (length value)))
-    (while (and (< index length)
-                (let ((next (+ units
-                               (if (> (aref value index) #xffff) 2 1))))
-                  (when (<= next maximum-units)
-                    (setq units next)
-                    t)))
-      (setq index (1+ index)))
-    (if (= index start) (1+ start) index)))
+  (let ((length (length value)))
+    (if (= length (string-bytes value))
+        (min length (+ start maximum-units))
+      (let ((index start)
+            (units 0))
+        (while (and (< index length)
+                    (let ((next (+ units
+                                   (if (> (aref value index) #xffff) 2 1))))
+                      (when (<= next maximum-units)
+                        (setq units next)
+                        t)))
+          (setq index (1+ index)))
+        (if (= index start) (1+ start) index)))))
 
 (defun eliscript-value-stream--activate (state value path)
   "Mark VALUE active in STATE or reject a cycle at PATH."
@@ -407,10 +413,13 @@
   "Return UTF-8 JSON byte length of EVENT."
   (eliscript-value-stream--json-bytes event))
 
-(defun eliscript-worker-value-stream-next-chunk (encoder)
-  "Return the next bounded event vector from ENCODER, or nil."
+(defun eliscript-worker-value-stream-next-chunk (encoder &optional target-bytes)
+  "Return the next bounded event vector from ENCODER, or nil.
+TARGET-BYTES is a preferred size for combining events.  A single
+event can exceed it if the event fits the encoder's chunk limit."
   (let* ((state (eliscript-value-stream-encoder-state encoder))
          (max-bytes (eliscript-value-stream--limit state 'max-chunk-bytes))
+         (chunk-target (if target-bytes (min target-bytes max-bytes) max-bytes))
          (max-events (eliscript-value-stream--limit
                       state 'max-events-per-chunk))
          (bytes 2)
@@ -426,7 +435,7 @@
             (eliscript-value-stream--error
              state 'limit
              (format "one value event exceeds %d bytes" max-bytes) "$"))
-          (if (and events (> (+ bytes added) max-bytes))
+          (if (and events (> (+ bytes added) chunk-target))
               (progn
                 (setf (eliscript-value-stream-encoder-pending-event encoder)
                       event)
