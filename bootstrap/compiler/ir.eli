@@ -74,11 +74,7 @@
                         (setq valid false)))))
                 (setq index (1+ index))) valid))))))
   (defun raw-object-p (value)
-    (and (not (nullish? value)) (Object/is (funcall globalThis.Object value) value)
-      (try
-        (Object/defineProperty (js-object) "callable" (js-object :get value))
-        false
-        (catch error t))))
+    (and (not (nil? value)) (= (funcall typeof-value value) "object")))
   (defconst plain-record-keys
     (lambda (value)
       (if (or (not (raw-object-p value)) (Array/isArray value)) nil
