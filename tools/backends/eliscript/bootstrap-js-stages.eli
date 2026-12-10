@@ -63,9 +63,9 @@
         (setq index (1+ index))))
     (resolve base path))
 
-  (defasync file-digest (path)
+  (defasync file-digest (path buffer)
     (let ((file (await (open path "r"))) (hash (createHash "sha256"))
-          (buffer (new globalThis.Uint8Array 1048576)) (bytes 0) (failed false) (done false))
+          (bytes 0) (failed false) (done false))
       (try
         (while (not done)
           (let ((count (get (await (js-call file :read buffer 0 (js-length buffer) nil)) :bytesRead)))
@@ -94,14 +94,15 @@
 
   (defasync verify-product (value strict-inventory)
     (let* ((identity (get value :artifactIdentity)) (records (get identity :files))
-           (seen (new globalThis.Set)) (files (js-array)) (index 0))
+           (seen (new globalThis.Set)) (files (js-array)) (index 0)
+           (buffer (new globalThis.Uint8Array 1048576)))
       (unless (and (= (get identity :algorithm) "sha256") (Array/isArray records) (> (js-length records) 0))
         (fail "compiler artifact has no complete emitted file identity"))
       (while (< index (js-length records))
         (let* ((record (aref records index)) (path (safe-path (get record :path))))
           (when (js-call seen :has path) (fail "compiler artifact repeats an emitted file"))
           (js-call seen :add path)
-          (let* ((actual (await (file-digest (await (regular-file (get value :directory) path)))))
+          (let* ((actual (await (file-digest (await (regular-file (get value :directory) path)) buffer)))
                  (expected (js-object :bytes (get record :bytes) :sha256 (get record :sha256))))
             (same actual expected (+ "compiler artifact changed after emission: " path))
             (js-call files :push (js-object :path path :bytes (get actual :bytes) :sha256 (get actual :sha256)))))
@@ -155,9 +156,9 @@
           (when (Object/hasOwn actual key) (fail "compiler artifact contains undeclared source assets"))))))
     value)
 
-  (defasync exact-bytes (left-path right-path)
+  (defasync exact-bytes (left-path right-path a b)
     (let ((left (await (open left-path "r"))) (right nil) (failed false)
-          (a (new globalThis.Uint8Array 1048576)) (b (new globalThis.Uint8Array 1048576)) (position 0) (done false))
+          (position 0) (done false))
       (try
         (setq right (await (open right-path "r")))
         (while (not done)
@@ -203,10 +204,15 @@
       (setq files (await (verify-product second t)) other (await (verify-product third t)))
       (same files other "JavaScript fixed point has a different complete file inventory")
       (same (get second :productIdentity) (get third :productIdentity) "JavaScript fixed point product identities differ")
-      (while (< index (js-length files))
-        (let ((path (get (aref files index) :path)))
-          (await (exact-bytes (resolve (get second :directory) path) (resolve (get third :directory) path))))
-        (setq index (1+ index)))
+      ;; The two read buffers belong to this comparison, and only the bytes
+      ;; filled by each read are compared.
+      (let ((left-bytes (new globalThis.Uint8Array 1048576))
+            (right-bytes (new globalThis.Uint8Array 1048576)))
+        (while (< index (js-length files))
+          (let ((path (get (aref files index) :path)))
+            (await (exact-bytes (resolve (get second :directory) path)
+                          (resolve (get third :directory) path) left-bytes right-bytes)))
+          (setq index (1+ index))))
       (js-object :format "eliscript-js-fixed-point" :status "identical" :from 2 :to 3
         :sourceIdentity identity :stage2ProductIdentity (get second :productIdentity)
         :stage3ProductIdentity (get third :productIdentity) :files files)))
@@ -222,12 +228,13 @@
                     (lambda (name) (js-call name :endsWith ".el"))))
            (expected (js-call (js-array "tools/backends/bootstrap.el" "tools/runtime/unicode-case-runtime.el") :concat
                        (js-call (js-call names :sort) :map (lambda (name) (+ "compiler/" name)))))
-           (index 0))
+           (index 0)
+           (buffer (new globalThis.Uint8Array 1048576)))
       (unless (Array/isArray records) (fail "stage0 has no maintained Emacs source identity"))
       (same (js-call records :map (lambda (record) (get record :path))) expected "stage0 seed source inventory differs")
       (while (< index (js-length records))
         (let* ((record (aref records index)) (actual (await (file-digest
-                       (await (regular-file source-root (get record :path)))))))
+                       (await (regular-file source-root (get record :path))) buffer))))
           (same actual (js-object :bytes (get record :bytes) :sha256 (get record :sha256))
             (+ "stage0 seed source changed: " (get record :path))))
         (setq index (1+ index)))))
