@@ -16,7 +16,7 @@
   (import "./compiler-session.mjs"
     encodeCompilerMetadata forEachCompilerMetadataChunk
     isOwnedCompilerBuildProduct requestCompilerBuildProduct)
-  (import "./compiler-metadata.mjs" readCompilerMetadata)
+  (import "./compiler-metadata.mjs" readCompilerMetadata compilerArchiveRequestToken takeOwnedCompilerArchiveMetadata)
   (defconst import-compiler-tool (js* "(specifier) => import(specifier)"))
 
   (defun cli-default (value fallback)
@@ -230,6 +230,8 @@
             (await (writeFile (resolve directory "eliscript-project.json")
               (+ (JSON/stringify project-manifest nil 2) "\n"))))))
       (let* ((owned (isOwnedCompilerBuildProduct result))
+             (archive (if owned (takeOwnedCompilerArchiveMetadata result) undefined))
+             (metadata (if (undefined? archive) result archive))
              (data
                (cond
                  ((not (undefined? (cli-optional result "bytes")))
@@ -249,13 +251,13 @@
             (await (writeFile path data))
             (when (= (value-type (cli-optional result "sourceMap")) "string")
               (await (writeFile (+ path ".map") (get result :sourceMap))))
-            (let ((has-debug (not (nullish? (cli-optional result "debug")))))
+            (let ((has-debug (not (nullish? (cli-optional metadata "debug")))))
               (when has-debug
                 (if owned
                   (progn
-                    (await (write-owned-compiler-metadata (+ path ".debug.json") (get result :debug)))
-                    (put result :debug undefined))
-                  (await (writeCompilerMetadata (+ path ".debug.json") (get result :debug)))))
+                    (await (write-owned-compiler-metadata (+ path ".debug.json") (get metadata :debug)))
+                    (put metadata :debug undefined))
+                  (await (writeCompilerMetadata (+ path ".debug.json") (get metadata :debug)))))
               (when (and (or (js-call globalThis.Uint8Array (get globalThis.Symbol :hasInstance) data)
                              (not (undefined? (cli-optional result "bytes"))))
                          (or (cli-optional result "descriptor")
@@ -290,8 +292,8 @@
                       (put sidecar :nativeTarget (cli-nullish (get result :nativeTarget) (cli-optional request "nativeTarget")))
                       (put sidecar :nativeFormat (cli-nullish (get result :nativeFormat) (cli-optional request "nativeFormat"))))
                     (put sidecar :descriptor (get result :descriptor))
-                    (when (get result :typed)
-                      (put sidecar :typed (get result :typed)))
+                    (when (get metadata :typed)
+                      (put sidecar :typed (get metadata :typed)))
                     (when has-debug
                       (put sidecar :debugPath (+ (basename path) ".debug.json")))
                     (when project
@@ -301,7 +303,7 @@
                     (if owned
                       (progn
                         (await (write-owned-compiler-metadata (+ path ".json") sidecar))
-                        (put result :typed undefined))
+                        (put metadata :typed undefined))
                       (await (writeCompilerMetadata (+ path ".json") sidecar))))))))))))
 
   (defasync run-command (args)
@@ -700,9 +702,13 @@
                        (unless cache-hit
                          (when cacheable
                            (put metrics :misses (1+ (get metrics :misses 0))))
-                         (let ((response (if (= cmd "compile")
-                                           (await (requestCompilerBuildProduct session request))
-                                           (await (js-call session :request request)))))
+                         (let ((response (cond
+                                           ((= cmd "compile") (await (requestCompilerBuildProduct session request)))
+                                           ((and (get values :output) (= (get request :target) "native")
+                                                 (or (= (get request :operation) "emit-ir")
+                                                     (= (get request :operation) "project-ir")))
+                                            (await (requestCompilerBuildProduct session request undefined compilerArchiveRequestToken)))
+                                           (t (await (js-call session :request request))))))
                            (await (save-result response (get values :output) request))
                            (when (and cache-dir
                                       (not (cli-optional (cli-optional response "descriptor") "project"))

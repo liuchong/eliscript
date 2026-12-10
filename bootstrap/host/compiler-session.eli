@@ -1666,7 +1666,7 @@
         (try (session-response-clear state) (catch cleanup nil))
         (throw error))))
 
-  (defun compiler-session-project-owned (wire-request state request-json)
+  (defun compiler-session-project-owned (wire-request state request-json &optional archive-native-ir)
     ;; An in-process build may consume its fresh binary product without keeping
     ;; a second complete typed/debug graph beside it. The public wire API retains
     ;; its JSON snapshot contract. Wrapping the wire function opts out before
@@ -1680,15 +1680,22 @@
               (session-fail "compiler request must be a JSON string"))
             (let ((request (JSON/parse request-json)))
               (unless (session-object-p request) (session-fail "compiler request must be an object"))
-              (let ((operation (session-string request "operation" undefined)))
-                (if (and (= operation "project")
-                         (or (= (get request :target) "wasm") (= (get request :target) "native"))
-                         (not (Object/hasOwn request "responseMode")))
+              (let ((operation (session-string request "operation" undefined))
+                    (target (get request :target)))
+                (if (and (or (and (= operation "project") (or (= target "wasm") (= target "native")))
+                             (and (eq archive-native-ir t) (= target "native")
+                                  (or (= operation "emit-ir") (= operation "project-ir"))))
+                         (not (Object/hasOwn request "responseMode"))
+                         (not (Object/hasOwn request "responseStringChunks")))
                     (progn
                       (when (get state :responseCursor nil)
                         (session-fail "compiler response is pending; use response-next or response-close"))
-                      (js-object :format "eliscript-compiler-owned-project"
-                        :value (session-project state request)))
+                      (try
+                        (js-object :format "eliscript-compiler-owned-project"
+                          :value (session-request-result state request operation))
+                        (finally
+                          (put state :responseFastJson false)
+                          (put state :responseTrustedJson false))))
                   nil))))
           (catch error
             (try (session-response-clear state) (catch cleanup nil))
