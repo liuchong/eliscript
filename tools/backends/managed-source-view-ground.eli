@@ -4,7 +4,7 @@
   (import "../../runtime/literals.mjs" :as literals)
   (import "../../runtime/core/list.mjs" PersistentList)
   (import "../../runtime/core/vector.mjs" PersistentVector readPersistentVectorView subvec)
-  (import "../../runtime/core/map.mjs" PersistentHashMap)
+  (import "../../runtime/core/map.mjs" PersistentHashMap mapFromDecodedKeyValues)
   (import "../../runtime/core/set.mjs" PersistentHashSet)
   (import "../../runtime/core/queue.mjs" PersistentQueue)
   (import "../../runtime/core/identifier.mjs" Keyword EliscriptSymbol)
@@ -43,6 +43,16 @@
         (setq current (js-call stack :pop))
         (js-call values :push (if set (get current :key) (Object/freeze (js-array (get current :key) (get current :value)))))
         (setq current (get current :right))) values))
+  (defconst map-decoders (new globalThis.WeakMap))
+
+  (defun managedLiteralMapDecoder (provider)
+    (js-call map-decoders :get provider))
+
+  (defun registerManagedLiteralMapDecoder (target source)
+    (let ((decoder (js-call map-decoders :get source)))
+      (when (not (undefined? decoder)) (js-call map-decoders :set target decoder)))
+    target)
+
   (defun createManagedLiteralHostProvider (&rest supplied)
     (let ((provider (if (or (= (js-length supplied) 0) (undefined? (aref supplied 0))) literals (aref supplied 0)))
           (modules (if (or (< (js-length supplied) 2) (undefined? (aref supplied 1))) (js-object) (aref supplied 1))))
@@ -238,11 +248,20 @@
                           (t (progn (unless (= (js-length values) 2) (throw (new globalThis.TypeError "invalid persistent identifier boundary record")))
                             (setq result (Reflect/apply (if (= index 5) (get provider :keyword) (get provider :symbol)) provider values)))))
                         (if (eq metadata nil) result (funcall metadataWith result metadata))))))))
-                (Object/freeze (js-object :kind kind :standardProtocol standardProtocol :standardProtocolReference standardProtocolReference
+                (let ((construct (method "create" 2 create)) (wrapped undefined))
+                  (setq wrapped (Object/freeze (js-object :kind kind :standardProtocol standardProtocol :standardProtocolReference standardProtocolReference
                   :standardProtocolRoles (method "standardProtocolRoles" 0 (lambda ()
                     (let ((roles (js-array)))
                       (let ((__eli_iterator_9 (openHostIterator (Object/entries protocolRoleFields)))) (try (while (advanceHostIterator __eli_iterator_9) (let ((entry (get __eli_iterator_9 :value))) (let ((__eli_iterator_7 (openHostIterator (aref entry 1)))) (try (while (advanceHostIterator __eli_iterator_7) (let ((field (get __eli_iterator_7 :value))) (unless (undefined? (object-at (get protocolNamespaces (aref entry 0)) field)) (js-call roles :push (str (aref entry 0) "." field))))) (catch __eli_iteration_error_8 (closeHostIterator __eli_iterator_7 t) (throw __eli_iteration_error_8)) (finally (closeHostIterator __eli_iterator_7 false)))))) (catch __eli_iteration_error_10 (closeHostIterator __eli_iterator_9 t) (throw __eli_iteration_error_10)) (finally (closeHostIterator __eli_iterator_9 false)))) roles)))
-                  :read (method "read" 1 read) :create (method "create" 2 create))))))))))
+                  :read (method "read" 1 read) :create construct)))
+                  (when canonical
+                    (js-call map-decoders :set wrapped
+                      (lambda (values metadata)
+                        (let ((result (mapFromDecodedKeyValues values)))
+                          (if (or (undefined? result) (eq metadata nil))
+                              result
+                              (funcall metadataWith result metadata))))))
+                  wrapped))))))))
   ;; Reflection only mirrors descriptors required by host Proxy invariants.
   ;; Property values and mutation remain owned by the managed runtime.
   (defun createManagedSourceView (options)
@@ -300,4 +319,4 @@
         (setq proxy (new globalThis.Proxy target handler))
         (Object/freeze (js-object :value proxy :refresh (method "refresh" 0
           (lambda () (funcall synchronize (js-object :all t)) proxy)))))))
-  (export createManagedLiteralHostProvider createManagedSourceView))
+  (export createManagedLiteralHostProvider createManagedSourceView managedLiteralMapDecoder registerManagedLiteralMapDecoder))

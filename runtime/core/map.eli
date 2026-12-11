@@ -6,6 +6,8 @@
     TRANSIENT_MAP_CONSTRUCTOR_TOKEN
     TRANSIENT_MAP_STATE
     EMPTY_BITMAP_NODE
+    ArrayNode
+    BitmapIndexedNode
     mapAssoc
     mapAssocTransient
     mapDissoc
@@ -449,6 +451,50 @@
   (Object/setPrototypeOf (get PersistentArrayMap :prototype) (get PersistentHashMap :prototype))
   (Object/setPrototypeOf (get TransientArrayMap :prototype) (get TransientHashMap :prototype))
 
+  (defconst original-map-from (get PersistentHashMap :from))
+  (defconst original-map-assoc (get (get PersistentHashMap :prototype) :assoc))
+
+  (defun seal-owned-map-node (node owner)
+    (when (and (not (nullish? node)) (eq (get node :owner) owner))
+      (let* ((collision (get node :entries))
+             (children (cond ((funcall instance-of? node BitmapIndexedNode) (get node :items))
+                             ((funcall instance-of? node ArrayNode) (get node :children))
+                             (t collision)))
+             (index 0))
+        (unless (eq children collision)
+          (while (< index (js-length children))
+            (seal-owned-map-node (aref children index) owner)
+            (setq index (1+ index))))
+        (Object/freeze children)
+        (put node :owner nil)
+        (Object/freeze node))))
+
+  ;; Only the managed decoder supplies this private, densely populated array.
+  ;; Retain the ordinary factory when its extension points have been changed.
+  (defun mapFromDecodedKeyValues (values)
+    (if (and (> (js-length values) 16)
+             (eq (get PersistentHashMap :from) original-map-from)
+             (eq (get (get PersistentHashMap :prototype) :assoc) original-map-assoc)
+             ;; References can run user-defined equality and hash hooks.
+             (js-call values :every
+               (lambda (value)
+                 (let ((kind (funcall typeof-value value)))
+                   (and (/= kind "function") (or (/= kind "object") (eq value nil)))))))
+        (let ((owner (Object/freeze (js-object)))
+              (root EMPTY_BITMAP_NODE)
+              (count 0)
+              (index 0))
+          (while (< index (js-length values))
+            (let* ((key (aref values index))
+                   (value (aref values (1+ index)))
+                   (result (mapAssocTransient root owner (mapHash key) key value)))
+              (setq root (get result :item))
+              (when (get result :added) (setq count (1+ count))))
+            (setq index (+ index 2)))
+          (seal-owned-map-node root owner)
+          (make-map count root))
+      undefined))
+
   (defun persistentHashMap (&rest entries)
     (js-call PersistentHashMap :from entries))
 
@@ -459,4 +505,5 @@
     PersistentHashMap
     EMPTY_MAP
     persistentHashMap
+    mapFromDecodedKeyValues
     isPersistentHashMap))
