@@ -10,6 +10,9 @@
   (defconst module-url (js* "import.meta.url"))
   (defconst host-import (js* "(specifier) => import(specifier)"))
   (defun host-truth (value) (js* "!!value"))
+  ;; The official FEmacs seed compiles the maintained frontend more slowly than
+  ;; GNU Emacs. Keep a bounded ceiling above the previous two-minute test limit.
+  (defconst seed-compile-timeout-ms 300000)
   (defconst root (resolve (dirname (fileURLToPath module-url)) "../.."))
   (defconst module-pattern (new globalThis.RegExp "^[a-z][a-z0-9-]*[.]eli$"))
   (defun module-names (entries)
@@ -243,7 +246,7 @@
                     (if (not (host-truth frontend))
                       (let ((result (spawnSync (default-emacs)
                                       (js-call (js-array "--batch" "-Q" "--script" (resolve root "tools/bootstrap-seed.el") "--" root compilerDirectory) :concat modules)
-                                      (js-object :cwd root :encoding "utf8" :timeout 120000 :env (Object/assign (js-object) (get globalThis.process :env))))))
+                                      (js-object :cwd root :encoding "utf8" :timeout seed-compile-timeout-ms :env (Object/assign (js-object) (get globalThis.process :env))))))
                         (unless (eq (get result :status) 0)
                           (let ((stderr (get result :stderr)))
                             (throw (new globalThis.Error (if (host-truth stderr) stderr (funcall globalThis.String (get result :error))))))))
@@ -264,7 +267,7 @@
                                (outputPath (resolve directory (str name ".mjs"))))
                           (if (host-truth seed)
                             (let ((child (spawnSync (resolve root "bin/eliscript-seed") (js-array "--source-map" "--output" outputPath sourcePath)
-                                           (js-object :cwd root :encoding "utf8" :timeout 120000))))
+                                           (js-object :cwd root :encoding "utf8" :timeout seed-compile-timeout-ms))))
                               (unless (eq (get child :status) 0)
                                 (let* ((stderr (get child :stderr))
                                        (failure (new globalThis.Error (str "Seed backend " name " (" sourcePath "): "

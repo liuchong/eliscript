@@ -92,6 +92,16 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Bootstrap maintained compiler and backend tools
         run: make bootstrap-backends
+      - name: Warm the backend build cache
+        run: |
+          bun -e '
+            import { buildBackends } from "./tools/backends/build.mjs";
+            import { mkdtemp } from "node:fs/promises";
+            import { tmpdir } from "node:os";
+            import { resolve } from "node:path";
+            const directory = await mkdtemp(resolve(tmpdir(), "eliscript-backends-prewarm-"));
+            await buildBackends({ outputRoot: directory });
+          '
       - name: Install selected browsers
         run: bun node_modules/playwright-core/cli.js install --with-deps chromium firefox webkit
       - name: Run complete backend differential suite (chromium)

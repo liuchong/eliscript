@@ -54,6 +54,16 @@
          (renderElispToolchainSteps matrix)
          "      - name: Install locked dependencies\n        run: bun install --frozen-lockfile\n"
          "      - name: Bootstrap maintained compiler and backend tools\n        run: make bootstrap-backends\n"
+         "      - name: Warm the backend build cache\n"
+         "        run: |\n"
+         "          bun -e '\n"
+         "            import { buildBackends } from \"./tools/backends/build.mjs\";\n"
+         "            import { mkdtemp } from \"node:fs/promises\";\n"
+         "            import { tmpdir } from \"node:os\";\n"
+         "            import { resolve } from \"node:path\";\n"
+         "            const directory = await mkdtemp(resolve(tmpdir(), \"eliscript-backends-prewarm-\"));\n"
+         "            await buildBackends({ outputRoot: directory });\n"
+         "          '\n"
          "      - name: Install selected browsers\n        run: bun node_modules/playwright-core/cli.js install --with-deps chromium firefox webkit\n"
          (js-call engine-steps :join "")
          "      - name: Preserve browser test evidence\n        if: always()\n"
