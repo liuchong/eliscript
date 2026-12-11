@@ -106,7 +106,7 @@ jobs:
             Darwin:arm64|Darwin:aarch64) elisp_target=aarch64-apple-darwin ;;
             *) exit 1 ;;
           esac
-          elisp_version=0.0.2
+          elisp_version=0.0.3
           elisp_archive="femacs-v$elisp_version-$elisp_target.tar.gz"
           elisp_base="https://github.com/liuchong/femacs/releases/download/v$elisp_version"
           elisp_directory="$RUNNER_TEMP/eliscript-elisp"
@@ -123,7 +123,7 @@ jobs:
       - name: Record elisp toolchain
         run: |
           elisp --version
-          test "$(elisp --version | head -n 1)" = "elisp 0.0.2"
+          test "$(elisp --version | head -n 1)" = "elisp 0.0.3"
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6

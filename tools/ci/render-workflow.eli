@@ -5,8 +5,8 @@
   (import "../backends/build.mjs" root)
   (import "./render-workflow-ground.mjs" :as ground)
   (defconst COMPATIBILITY_FILE_SHARDS 3)
-  (defconst ELISP_VERSION "0.0.2")
-  (defconst ELISP_RELEASE_BASE "https://github.com/liuchong/femacs/releases/download/v0.0.2")
+  (defconst ELISP_VERSION "0.0.3")
+  (defconst ELISP_RELEASE_BASE "https://github.com/liuchong/femacs/releases/download/v0.0.3")
   (defconst compatibility-artifact-action
     (get (JSON/parse (readFileSync (resolve root "contracts/browser-compatibility.json") "utf8")) :artifactAction))
   (defconst CompatibilityMatrixError (get ground :CompatibilityMatrixError))

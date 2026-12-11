@@ -32,8 +32,9 @@ describe the JavaScript, Managed WASM, Native, and browser coverage.
 For a source build, use GNU Emacs 29 or newer or a compatible
 [FEmacs `elisp`](https://femacs.com/) build. Install Bun 1.4 or newer and
 Node.js 24 or newer. The headless scripts prefer `elisp` when it is on `PATH`.
-If you have FEmacs 0.0.2 on an Intel Mac or on Apple silicon running macOS 15,
-set `EMACS=emacs` for local builds. See the
+FEmacs 0.0.3 fixes the Apple silicon subprocess crash on macOS 15 and later.
+On an Intel Mac, FEmacs can still misidentify regular files, so set
+`EMACS=emacs` for local builds there. See the
 [seed host notes](docs/releasing.md#seed-hosts) for details. Full-editor and Org
 compatibility in CI uses GNU Emacs 32.0.50.
 

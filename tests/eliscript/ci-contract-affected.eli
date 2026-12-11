@@ -64,10 +64,10 @@
         "bun tools/testing/file-workers.mjs tests/direct-wasm-backend.test.mjs tests/wasm-managed-array-search.test.mjs tests/wasm-managed-array-construction.test.mjs tests/wasm-managed-object-properties.test.mjs tests/wasm-managed-exceptions-browser.test.mjs tests/wasm-managed-symbols.test.mjs 2>&1 | tee"
         "set -o pipefail" "timeout-minutes: 90"
         "EMACS: elisp"
-        "elisp: \"0.0.2\""
+        "elisp: \"0.0.3\""
         "SHA256SUMS.txt"
         "shasum -a 256 -c elisp.sha256"
-        "test \"$(elisp --version | head -n 1)\" = \"elisp 0.0.2\""
+        "test \"$(elisp --version | head -n 1)\" = \"elisp 0.0.3\""
         "id: chromium"
         "if: \"!cancelled() && steps.chromium.outcome != 'skipped'\""
         "test \"$(bun -p 'process.arch')\" = \"${{ matrix.architecture }}\""
@@ -121,9 +121,9 @@
       (js-call assert :deepStrictEqual
         (js-call rows :map (lambda (row) (js-object :name (aref row 1) :os (aref row 2) :arch (aref row 3) :elisp (aref row 4) :shard (globalThis.Number (aref row 5)))))
         (js-call (js-array
-          (js-object :name "linux-elisp-0.0.2" :os "ubuntu-24.04" :arch "x64" :elisp "0.0.2")
-          (js-object :name "linux-arm64-elisp-0.0.2" :os "ubuntu-24.04-arm" :arch "arm64" :elisp "0.0.2")
-          (js-object :name "macos-elisp-0.0.2" :os "macos-15" :arch "arm64" :elisp "0.0.2"))
+          (js-object :name "linux-elisp-0.0.3" :os "ubuntu-24.04" :arch "x64" :elisp "0.0.3")
+          (js-object :name "linux-arm64-elisp-0.0.3" :os "ubuntu-24.04-arm" :arch "arm64" :elisp "0.0.3")
+          (js-object :name "macos-elisp-0.0.3" :os "macos-15" :arch "arm64" :elisp "0.0.3"))
           :flatMap (lambda (machine) (js-call (js-array 1 2 3) :map (lambda (s) (Object/assign (js-object) machine (js-object :name (str (get machine :name) "-shard-" s "-of-3") :shard s)))))))
       (js-call assert :deepStrictEqual
         (js-call editor-rows :map (lambda (row) (js-object :name (aref row 1) :os (aref row 2) :arch (aref row 3) :emacs (aref row 4) :emacsCommit (aref row 5))))
@@ -135,7 +135,7 @@
         "EMACS: elisp"
         "SHA256SUMS.txt"
         "shasum -a 256 -c elisp.sha256"
-        "test \"$(elisp --version | head -n 1)\" = \"elisp 0.0.2\""
+        "test \"$(elisp --version | head -n 1)\" = \"elisp 0.0.3\""
         "EMACS_COMMIT: ${{ matrix.emacsCommit }}"
         "git -C \"$RUNNER_TEMP/emacs-src\" fetch --depth 1 origin \"$EMACS_COMMIT\""
         "test \"$(git -C \"$RUNNER_TEMP/emacs-src\" rev-parse HEAD)\" = \"$EMACS_COMMIT\""

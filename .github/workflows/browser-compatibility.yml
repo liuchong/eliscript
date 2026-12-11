@@ -25,7 +25,7 @@ jobs:
           - name: linux-browsers
             os: ubuntu-24.04
             architecture: x64
-            elisp: "0.0.2"
+            elisp: "0.0.3"
     steps:
       - name: Check out repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -41,9 +41,9 @@ jobs:
             Darwin:arm64|Darwin:aarch64) elisp_target=aarch64-apple-darwin ;;
             *) exit 1 ;;
           esac
-          elisp_version=0.0.2
+          elisp_version=0.0.3
           elisp_archive="femacs-v$elisp_version-$elisp_target.tar.gz"
-          elisp_base="https://github.com/liuchong/femacs/releases/download/v0.0.2"
+          elisp_base="https://github.com/liuchong/femacs/releases/download/v0.0.3"
           elisp_directory="$RUNNER_TEMP/eliscript-elisp"
           mkdir -p "$elisp_directory/bin"
           cd "$elisp_directory"
@@ -82,7 +82,7 @@ jobs:
         run: |
           uname -a
           elisp --version
-          test "$(elisp --version | head -n 1)" = "elisp 0.0.2"
+          test "$(elisp --version | head -n 1)" = "elisp 0.0.3"
           bun --version
           node --version
           test "$(bun -p 'process.arch')" = "${{ matrix.architecture }}"

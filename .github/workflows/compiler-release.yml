@@ -28,12 +28,12 @@ jobs:
           - name: linux-arm64-stage3
             os: ubuntu-24.04-arm
             architecture: arm64
-            elisp: "0.0.2"
+            elisp: "0.0.3"
             native_target: arm64-linux
           - name: macos-stage3
             os: macos-15
             architecture: arm64
-            elisp: "0.0.2"
+            elisp: "0.0.3"
             native_target: arm64-macos
     env:
       EMACS: elisp
@@ -54,9 +54,9 @@ jobs:
             Darwin:arm64|Darwin:aarch64) elisp_target=aarch64-apple-darwin ;;
             *) exit 1 ;;
           esac
-          elisp_version=0.0.2
+          elisp_version=0.0.3
           elisp_archive="femacs-v$elisp_version-$elisp_target.tar.gz"
-          elisp_base="https://github.com/liuchong/femacs/releases/download/v0.0.2"
+          elisp_base="https://github.com/liuchong/femacs/releases/download/v0.0.3"
           elisp_directory="$RUNNER_TEMP/eliscript-elisp"
           mkdir -p "$elisp_directory/bin"
           cd "$elisp_directory"
@@ -95,7 +95,7 @@ jobs:
         run: |
           uname -a
           elisp --version
-          test "$(elisp --version | head -n 1)" = "elisp 0.0.2"
+          test "$(elisp --version | head -n 1)" = "elisp 0.0.3"
           bun --version
           node --version
           test "$(bun -p 'process.arch')" = "${{ matrix.architecture }}"
