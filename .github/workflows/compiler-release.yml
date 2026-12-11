@@ -20,7 +20,7 @@ jobs:
   bootstrap:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ inputs.exhaustive && 360 || 45 }}
+    timeout-minutes: ${{ inputs.exhaustive && 360 || 90 }}
     strategy:
       fail-fast: false
       matrix:

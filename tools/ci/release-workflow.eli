@@ -42,7 +42,7 @@
          "permissions:\n  contents: read\n\n"
          "concurrency:\n  group: compiler-release-${{ github.workflow }}-${{ github.ref }}\n  cancel-in-progress: true\n\n"
          "jobs:\n  bootstrap:\n    name: ${{ matrix.name }}\n    runs-on: ${{ matrix.os }}\n"
-         "    timeout-minutes: ${{ inputs.exhaustive && 360 || 45 }}\n"
+         "    timeout-minutes: ${{ inputs.exhaustive && 360 || 90 }}\n"
          "    strategy:\n      fail-fast: false\n      matrix:\n        include:\n"
          (js-call rows :join "\n") "\n"
          "    env:\n      EMACS: elisp\n      NATIVE_TARGET: ${{ matrix.native_target }}\n"

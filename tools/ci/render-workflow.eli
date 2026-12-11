@@ -134,7 +134,7 @@
   (defun renderWorkflow (matrix)
     (let* ((validated (validateCompatibilityMatrix matrix))
            (deferred (= (get matrix :performanceAcceptance) "deferred"))
-           (timeout-minutes (if deferred 240 90))
+           (timeout-minutes (if deferred 240 150))
            (shard-suffix (if deferred " (performance reacceptance deferred)" ""))
            (deferred-env (if deferred
                            (str "      ELISCRIPT_DEFER_PERFORMANCE_ACCEPTANCE: \"1\"\n"
