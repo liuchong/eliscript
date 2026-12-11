@@ -1,0 +1,155 @@
+# Temporary 0.1.6 evidence runner. Remove before the release commit.
+name: Evidence 0.1.6
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: evidence-016-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos-arm64-reports:
+    name: macOS ARM64 reports
+    runs-on: macos-15
+    timeout-minutes: 360
+    env:
+      EMACS: elisp
+      NATIVE_TARGET: arm64-macos
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install pinned FEmacs elisp
+        run: |
+          elisp_version=0.0.3
+          elisp_archive="femacs-v$elisp_version-aarch64-apple-darwin.tar.gz"
+          elisp_base="https://github.com/liuchong/femacs/releases/download/v$elisp_version"
+          elisp_directory="$RUNNER_TEMP/eliscript-elisp"
+          mkdir -p "$elisp_directory/bin"
+          cd "$elisp_directory"
+          curl --fail --silent --show-error --location --connect-timeout 10 --max-time 300 --retry 3 --retry-delay 1 --retry-max-time 300 "$elisp_base/$elisp_archive" --output "$elisp_archive"
+          curl --fail --silent --show-error --location --connect-timeout 10 --max-time 120 --retry 3 --retry-delay 1 --retry-max-time 120 "$elisp_base/SHA256SUMS.txt" --output SHA256SUMS.txt
+          awk -v file="$elisp_archive" '$2 == file { print }' SHA256SUMS.txt > elisp.sha256
+          test -s elisp.sha256
+          shasum -a 256 -c elisp.sha256
+          tar -xzf "$elisp_archive" -C "$elisp_directory/bin" elisp
+          "$elisp_directory/bin/elisp" cache warm --quiet
+          echo "$elisp_directory/bin" >> "$GITHUB_PATH"
+      - name: Install Emacs source build prerequisites
+        run: |
+          brew install autoconf automake texinfo
+          echo "$(brew --prefix texinfo)/bin" >> "$GITHUB_PATH"
+      - name: Build pinned GNU Emacs 32.0.50
+        env:
+          EMACS_SOURCE: https://github.com/emacs-mirror/emacs
+          EMACS_COMMIT: fd7afced4036fc1a221567d70705d20a2bd64713
+        run: |
+          git init "$RUNNER_TEMP/emacs-src"
+          git -C "$RUNNER_TEMP/emacs-src" remote add origin "$EMACS_SOURCE"
+          git -C "$RUNNER_TEMP/emacs-src" fetch --depth 1 origin "$EMACS_COMMIT"
+          git -C "$RUNNER_TEMP/emacs-src" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/emacs-src" rev-parse HEAD)" = "$EMACS_COMMIT"
+          cd "$RUNNER_TEMP/emacs-src"
+          ./autogen.sh
+          ./configure --prefix="$RUNNER_TEMP/emacs-install" --without-x --without-ns --without-native-compilation --without-gnutls
+          make -j"$(getconf _NPROCESSORS_ONLN)"
+          make install
+          echo "$RUNNER_TEMP/emacs-install/bin" >> "$GITHUB_PATH"
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+      - name: Install Node 24.22.3
+        run: |
+          node_version=24.22.3
+          node_archive="node-v$node_version-darwin-arm64.tar.gz"
+          node_directory="$RUNNER_TEMP/eliscript-node"
+          mkdir -p "$node_directory"
+          cd "$node_directory"
+          curl --fail --silent --show-error --location --connect-timeout 10 --max-time 120 --retry 2 --retry-delay 1 --retry-max-time 120 "https://nodejs.org/dist/v$node_version/$node_archive" --output "$node_archive"
+          curl --fail --silent --show-error --location --connect-timeout 10 --max-time 120 --retry 2 --retry-delay 1 --retry-max-time 120 "https://nodejs.org/dist/v$node_version/SHASUMS256.txt" --output SHASUMS256.txt
+          awk -v file="$node_archive" '$2 == file { print }' SHASUMS256.txt > node.sha256
+          test -s node.sha256
+          shasum -a 256 -c node.sha256
+          tar -xzf "$node_archive"
+          echo "$node_directory/node-v$node_version-darwin-arm64/bin" >> "$GITHUB_PATH"
+      - name: Record toolchain
+        run: |
+          elisp --version
+          emacs --version | head -n 1
+          bun --version
+          node --version
+      - name: Build and prepare the final stage3
+        run: |
+          make bootstrap-release
+          make verify-bootstrap
+          make prepare-release-package
+      - name: Core and transient reports
+        run: |
+          set -o pipefail
+          bun run benchmark:core -- --output benchmarks/core-performance-macos-arm64.json | tee "$RUNNER_TEMP/core.log"
+          bun run benchmark:transient-builders -- --output benchmarks/transient-builder-macos-arm64.json | tee "$RUNNER_TEMP/transient.log"
+      - name: Compiler baseline worktrees
+        run: |
+          git worktree add --detach _worktree/performance-baselines/source-map a6013833226af047622aceca42d687b6e33e3701
+          git worktree add --detach _worktree/performance-baselines/reader d6822134a187d4247611db56822ef47164a76a61
+          git worktree add --detach _worktree/performance-baselines/binary a123937b275d89e833434e84064e4e120cf5495b
+          (cd _worktree/performance-baselines/binary && bun run build:bootstrap)
+      - name: Compiler source-map cursor report
+        run: |
+          bun tools/compiler/source-map-cursor-benchmark.mjs --baseline-root _worktree/performance-baselines/source-map --output benchmarks/compiler-source-map-cursor-macos-arm64.json
+      - name: Compiler reader report
+        run: |
+          bun tools/compiler/reader-character-benchmark.mjs --baseline-root _worktree/performance-baselines/reader --output benchmarks/compiler-reader-character-macos-arm64.json
+      - name: Compiler binary report
+        run: |
+          bun tools/compiler/binary-comparison-benchmark.mjs --baseline-root _worktree/performance-baselines/binary --output benchmarks/compiler-binary-comparison-macos-arm64.json
+      - name: Compiler focused reports
+        run: |
+          bun tools/compiler/indent-benchmark.mjs --output benchmarks/compiler-indent-macos-arm64.json
+          bun tools/compiler/locate-benchmark.mjs --output benchmarks/compiler-locate-macos-arm64.json
+          bun tools/compiler/ir-kind-benchmark.mjs --output benchmarks/compiler-ir-kind-macos-arm64.json
+          bun tools/compiler/runtime-scan-benchmark.mjs --output benchmarks/compiler-runtime-scan-macos-arm64.json
+      - name: HAMT report
+        env:
+          ELISCRIPT_LAYOUT_ITERATIONS: "500000"
+          ELISCRIPT_LAYOUT_MUTATION_ITERATIONS: "100000"
+        run: |
+          bun tools/collections/benchmark.mjs --output benchmarks/hamt-layout-macos-arm64.json
+      - name: Worker analysis reports
+        env:
+          ELISCRIPT_ANALYSIS_OUTPUT: benchmarks/emacs-analysis-macos-arm64.json
+        run: |
+          bun run benchmark:emacs-analysis
+      - name: Worker analysis soak
+        env:
+          ELISCRIPT_ANALYSIS_SOAK_OUTPUT: benchmarks/emacs-analysis-soak-macos-arm64.json
+        run: |
+          bun run soak:emacs-analysis
+      - name: Worker lifecycle soak
+        env:
+          ELISCRIPT_WORKER_SOAK_OUTPUT: benchmarks/worker-lifecycle-soak-macos-arm64.json
+        run: |
+          bun run soak:worker-lifecycle
+      - name: Worker value stream
+        env:
+          ELISCRIPT_VALUE_STREAM_PROBE_MIB: "256"
+        run: |
+          bun run probe:worker-values > benchmarks/worker-value-stream-macos-arm64.json
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: evidence-016-macos-arm64
+          path: |
+            benchmarks/*.json
+            ${{ runner.temp }}/*.log
+            dist/bootstrap-release/bootstrap.json
+            dist/stage3-release.json
+          if-no-files-found: warn
