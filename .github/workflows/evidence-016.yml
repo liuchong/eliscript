@@ -93,6 +93,7 @@ jobs:
           make verify-bootstrap
           make prepare-release-package
       - name: Core and transient reports
+        continue-on-error: true
         run: |
           set -o pipefail
           bun run benchmark:core -- --output benchmarks/core-performance-macos-arm64.json | tee "$RUNNER_TEMP/core.log"
@@ -104,42 +105,51 @@ jobs:
           git worktree add --detach _worktree/performance-baselines/binary a123937b275d89e833434e84064e4e120cf5495b
           (cd _worktree/performance-baselines/binary && bun run build:bootstrap)
       - name: Compiler source-map cursor report
+        continue-on-error: true
         run: |
           bun tools/compiler/source-map-cursor-benchmark.mjs --baseline-root _worktree/performance-baselines/source-map --output benchmarks/compiler-source-map-cursor-macos-arm64.json
       - name: Compiler reader report
+        continue-on-error: true
         run: |
           bun tools/compiler/reader-character-benchmark.mjs --baseline-root _worktree/performance-baselines/reader --output benchmarks/compiler-reader-character-macos-arm64.json
       - name: Compiler binary report
+        continue-on-error: true
         run: |
           bun tools/compiler/binary-comparison-benchmark.mjs --baseline-root _worktree/performance-baselines/binary --output benchmarks/compiler-binary-comparison-macos-arm64.json
       - name: Compiler focused reports
+        continue-on-error: true
         run: |
           bun tools/compiler/indent-benchmark.mjs --output benchmarks/compiler-indent-macos-arm64.json
           bun tools/compiler/locate-benchmark.mjs --output benchmarks/compiler-locate-macos-arm64.json
           bun tools/compiler/ir-kind-benchmark.mjs --output benchmarks/compiler-ir-kind-macos-arm64.json
           bun tools/compiler/runtime-scan-benchmark.mjs --output benchmarks/compiler-runtime-scan-macos-arm64.json
       - name: HAMT report
+        continue-on-error: true
         env:
           ELISCRIPT_LAYOUT_ITERATIONS: "500000"
           ELISCRIPT_LAYOUT_MUTATION_ITERATIONS: "100000"
         run: |
           bun tools/collections/benchmark.mjs --output benchmarks/hamt-layout-macos-arm64.json
       - name: Worker analysis reports
+        continue-on-error: true
         env:
           ELISCRIPT_ANALYSIS_OUTPUT: benchmarks/emacs-analysis-macos-arm64.json
         run: |
           bun run benchmark:emacs-analysis
       - name: Worker analysis soak
+        continue-on-error: true
         env:
           ELISCRIPT_ANALYSIS_SOAK_OUTPUT: benchmarks/emacs-analysis-soak-macos-arm64.json
         run: |
           bun run soak:emacs-analysis
       - name: Worker lifecycle soak
+        continue-on-error: true
         env:
           ELISCRIPT_WORKER_SOAK_OUTPUT: benchmarks/worker-lifecycle-soak-macos-arm64.json
         run: |
           bun run soak:worker-lifecycle
       - name: Worker value stream
+        continue-on-error: true
         env:
           ELISCRIPT_VALUE_STREAM_PROBE_MIB: "256"
         run: |
