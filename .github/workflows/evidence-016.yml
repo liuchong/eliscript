@@ -88,6 +88,8 @@ jobs:
           bun --version
           node --version
       - name: Build and prepare the final stage3
+        env:
+          EMACS: emacs
         run: |
           make bootstrap-release
           make verify-bootstrap
