@@ -154,6 +154,13 @@ jobs:
           ELISCRIPT_VALUE_STREAM_PROBE_MIB: "256"
         run: |
           bun run probe:worker-values > benchmarks/worker-value-stream-macos-arm64.json
+      - name: Pack the release artifact
+        run: |
+          set -o pipefail
+          npm pack --pack-destination "$RUNNER_TEMP" | tee "$RUNNER_TEMP/pack.log"
+          cd "$RUNNER_TEMP"
+          shasum -a 256 eliscript-0.1.6.tgz > eliscript-0.1.6.tgz.sha256
+          cat eliscript-0.1.6.tgz.sha256
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -162,6 +169,8 @@ jobs:
           path: |
             benchmarks/*.json
             ${{ runner.temp }}/*.log
+            ${{ runner.temp }}/eliscript-0.1.6.tgz
+            ${{ runner.temp }}/eliscript-0.1.6.tgz.sha256
             dist/bootstrap-release/bootstrap.json
             dist/stage3-release.json
           if-no-files-found: warn
